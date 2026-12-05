@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from attr import evolve
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.components.recorder import Recorder
@@ -291,7 +292,7 @@ async def test_group_members_page(
     hass_ws_client: WebSocketGenerator,
     hass_read_only_access_token: str,
 ) -> None:
-    """Open a group's panel and resolve its current member links via WebSocket."""
+    """Resolve member links, inactive selections and a migrated base via WebSocket."""
     assert await async_setup_component(hass, "websocket_api", {})
     # The panel registers after Frontend starts, without needing its JS bundle here.
     hass.config.components.add("frontend")
@@ -300,12 +301,15 @@ async def test_group_members_page(
     base = register_meter_device(hass, "Main meter", "base_meter")
     member = register_meter_device(hass, "Plug", "plug_meter", "plug_watts")
     individual = register_meter_device(hass, "Computer", "computer_meter")
+    power_only = register_meter_device(hass, "Display", "display_power")
     devices.async_update_device(member, name_by_user="Desk plug")
     set_energy(hass, "sensor.base_meter", 15)
     set_energy(hass, "sensor.plug_meter", 5)
     set_energy(hass, "sensor.computer_meter", 2)
     set_energy(hass, "sensor.standalone_meter", 1)
     set_power(hass, "sensor.plug_watts", 20)
+    set_power(hass, "sensor.display_power", 30)
+    set_power(hass, "sensor.standalone_power", 10)
     data = {
         CONF_NAME: "Remaining",
         CONF_BASE_DEVICE: base,
@@ -315,6 +319,7 @@ async def test_group_members_page(
             "sensor.computer_meter",
             "sensor.standalone_meter",
         ],
+        CONF_POWER_ENTITIES: ["sensor.display_power", "sensor.standalone_power"],
     }
     result = await submit_group(hass, entry, GROUP_DIFFERENCE, data)
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -343,8 +348,10 @@ async def test_group_members_page(
         "members": [
             {"id": individual, "name": "Computer"},
             {"id": member, "name": "Desk plug"},
+            {"id": power_only, "name": "Display"},
         ],
         "entities": ["sensor.standalone_meter"],
+        "inactive_entities": ["sensor.display_power", "sensor.standalone_power"],
     }
 
     readonly_ws = await hass_ws_client(access_token=hass_read_only_access_token)
@@ -357,6 +364,29 @@ async def test_group_members_page(
     set_energy(hass, renamed.entity_id, 3)
     await ws.send_json_auto_id(command)
     assert (await ws.receive_json())["result"]["members"][0]["id"] == individual
+
+    # Model the registry after Home Assistant splits a multi-entry device.
+    old_base_id = "0" * 32
+    sibling = register_meter_device(hass, "Other split")
+    for split_id in (sibling, base):
+        split = devices.async_get(split_id, include_child_devices=False)
+        assert split is not None
+        devices._devices[split_id] = evolve(split, composite_device_id=old_base_id)
+    composite = devices.async_get(old_base_id, include_composite_devices=True)
+    assert composite is not None and composite.is_composite_device
+    subentry = entry.subentries[group_id]
+    assert hass.config_entries.async_update_subentry(
+        entry, subentry, data={**subentry.data, CONF_BASE_DEVICE: old_base_id}
+    )
+    await hass.async_block_till_done()
+    await ws.send_json_auto_id(command)
+    migrated = (await ws.receive_json())["result"]
+    assert migrated["base"] == {"id": base, "name": "Main meter"}
+    assert {item["id"] for item in migrated["members"]} == {
+        individual,
+        member,
+        power_only,
+    }
 
     assert hass.config_entries.async_remove_subentry(entry, group_id)
     await hass.async_block_till_done()

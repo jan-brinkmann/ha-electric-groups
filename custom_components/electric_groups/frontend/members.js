@@ -4,20 +4,24 @@ const messages = {
     base: "Base device",
     members: "Group members",
     sensors: "Sensors without a device",
+    inactiveSensors: "Selected sensors excluded from the calculation",
     empty: "No members are available in Home Assistant.",
     loading: "Loading group members…",
     notFound: "This group is no longer available.",
     error: "The group members could not be loaded.",
+    retry: "Retry",
   },
   de: {
     back: "Zurück zum Gruppengerät",
     base: "Basisgerät",
     members: "Gruppenmitglieder",
     sensors: "Sensoren ohne Gerät",
+    inactiveSensors: "Ausgewählte Sensoren ohne Beitrag zur Berechnung",
     empty: "In Home Assistant sind keine Gruppenmitglieder verfügbar.",
     loading: "Gruppenmitglieder werden geladen …",
     notFound: "Diese Gruppe ist nicht mehr verfügbar.",
     error: "Die Gruppenmitglieder konnten nicht geladen werden.",
+    retry: "Erneut versuchen",
   },
 };
 
@@ -80,7 +84,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Fetch the members once per group and ignore responses for previous routes. */
+  /** Fetch the members on navigation or retry and ignore superseded responses. */
   async #load() {
     if (!this.#hass || this.#groupId === undefined || this.#request) return;
 
@@ -101,22 +105,35 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       });
       if (this.#request === request) this.#showMembers(group, text);
     } catch (error) {
-      if (this.#request === request) {
-        this.#showStatus(error?.code === "not_found" ? text.notFound : text.error);
+      if (this.#request !== request) return;
+      if (error?.code === "not_found") {
+        this.#showStatus(text.notFound);
+      } else {
+        this.#showStatus(text.error, text.retry);
       }
     }
   }
 
-  /** Show and announce a loading or error message for the current route. */
-  #showStatus(text) {
+  /** Announce the current status and offer a retry when a button label is provided. */
+  #showStatus(text, retryLabel) {
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     status.textContent = text;
     this.#main.replaceChildren(status);
+    if (retryLabel) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = retryLabel;
+      retry.addEventListener("click", () => {
+        this.#request = undefined;
+        this.#load();
+      });
+      this.#main.append(retry);
+    }
   }
 
-  /** Render links to the group, the base device, and the individual members. */
-  #showMembers({ group, base, members, entities }, text) {
+  /** Render member links and distinguish configured sensors excluded from calculation. */
+  #showMembers({ group, base, members, entities, inactive_entities = [] }, text) {
     const heading = document.createElement("h1");
     heading.textContent = group.name;
     this.#main.replaceChildren(this.#deviceLink(group, text.back), heading);
@@ -125,11 +142,15 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#appendList(
       text.members,
       members.map((device) => this.#deviceLink(device)),
-      entities.length ? undefined : text.empty,
+      entities.length || inactive_entities.length ? undefined : text.empty,
     );
     this.#appendList(
       text.sensors,
       entities.map((id) => this.#sensorDetails(id)),
+    );
+    this.#appendList(
+      text.inactiveSensors,
+      inactive_entities.map((id) => this.#sensorDetails(id)),
     );
   }
 
@@ -163,7 +184,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return link;
   }
 
-  /** Open more-info for an available standalone sensor or show its saved ID. */
+  /** Open more-info for a sensor with a state or show its entity ID. */
   #sensorDetails(entityId) {
     const state = this.#hass.states[entityId];
     const details = document.createElement(state ? "button" : "span");
