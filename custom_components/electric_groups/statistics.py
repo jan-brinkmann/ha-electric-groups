@@ -180,6 +180,19 @@ def prepare_history(
     return combine_statistics(series[0], series[1], weights)
 
 
+def energy_statistics_metadata(entity_id: str) -> StatisticMetaData:
+    """Describe the group's cumulative kWh statistics to Recorder."""
+    return StatisticMetaData(
+        statistic_id=entity_id,
+        source="recorder",
+        name=None,
+        unit_of_measurement=_UNIT,
+        unit_class="energy",
+        has_sum=True,
+        mean_type=StatisticMeanType.NONE,
+    )
+
+
 def write_history(recorder: Recorder, entity_id: str, history: History) -> None:
     """Commit both history tables atomically and seed Recorder's live delta baseline."""
     if not history.state["meters"]:
@@ -189,15 +202,7 @@ def write_history(recorder: Recorder, entity_id: str, history: History) -> None:
             f"{entity_id} acquired Recorder statistics during import"
         )
 
-    metadata = StatisticMetaData(
-        statistic_id=entity_id,
-        source="recorder",
-        name=None,
-        unit_of_measurement=_UNIT,
-        unit_class="energy",
-        has_sum=True,
-        mean_type=StatisticMeanType.NONE,
-    )
+    metadata = energy_statistics_metadata(entity_id)
     short_term = history.short_term.copy()
     start = get_start_time()
     total = history.state["total"]
@@ -253,9 +258,10 @@ class _HistoryTask[T](RecorderTask):
 async def async_recorder_job[T](
     recorder: Recorder, operation: Callable[[Recorder], T]
 ) -> T:
-    """Wait for Recorder readiness and run an operation on its write queue."""
+    """Run an operation after Recorder queues its startup statistics catch-up."""
     if not await asyncio.shield(recorder.async_db_ready):
         raise HomeAssistantError("The Recorder database is unavailable")
+    await recorder.async_recorder_ready.wait()
     future = recorder.hass.loop.create_future()
     recorder.queue_task(_HistoryTask(operation, future))
     return await future

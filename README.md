@@ -92,6 +92,8 @@ On each group's device page, look under **Configuration** for **Require all enti
 - **On (default for new groups).** If an energy or power entity is unavailable, the corresponding group sensor is also shown as unavailable. After an outage, the energy sensor waits until all energy entities are available again and each has then reported a reading. A repeated report with the same meter value counts.
 - **Off.** The group uses the available readings. When an energy meter reports again after an outage, the group tracks changes from its last valid reading. A sum group shows 0 W if all selected power sensors are unavailable. A difference group needs at least one available base power reading to show power.
 
+After an outage, the integration fills the gap by linearly interpolating between the group's last valid energy reading before the outage and its first valid reading after it. When the integration loads, it also fills previously recorded gaps if Recorder still has both readings. The interpolated values appear in the sensor's history and in the Energy Dashboard. Reopen an existing History view to see the backfilled values.
+
 If all energy entities show valid readings again after an outage and some reports are still missing after one minute, the group appears under **Settings → Repairs**. After a restart, the wait begins once Home Assistant has finished starting and all energy entities are available again.
 
 Open the issue to see which energy entities have yet to report and follow links to their associated devices. Select **Repair** to use the current meter readings and restore the group energy sensor. If you close the dialog, the energy sensor keeps waiting for reports. You can reopen the issue later.
