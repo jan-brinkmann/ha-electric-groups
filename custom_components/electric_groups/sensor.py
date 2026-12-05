@@ -15,7 +15,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.const import EntityCategory
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, EntityCategory
 from homeassistant.core import (
     CoreState,
     Event,
@@ -55,13 +55,15 @@ from .const import (
     ISSUE_PENDING_ENERGY_REPORTS,
     MEASUREMENTS,
 )
-from .energy import EnergyAccumulator
+from .energy import EnergyAccumulator, EnergyGap, EnergyPoint
+from .interpolation import fill_energy_gap, find_recorded_energy_gaps
 from .source_status import SourceStatus, SourceStatusState
 from .sources import Reading, SourceWeights, read_measurement
 from .statistics import async_recorder_job, prepare_history, write_history
 
 _LOGGER = logging.getLogger(__name__)
 _HISTORY_RETRY_DELAY = 60
+_GAP_RETRY_DELAY = 60
 _ENERGY_REPAIR_DELAY = 60
 
 
@@ -321,7 +323,7 @@ class GroupSensor(SensorEntity):
 
 
 class GroupEnergySensor(GroupSensor):
-    """Track meter deltas and publish totals according to source availability."""
+    """Track meter deltas and interpolate gaps after source outages."""
 
     _attr_state_class = SensorStateClass.TOTAL
     _attr_suggested_display_precision = 3
@@ -339,6 +341,9 @@ class GroupEnergySensor(GroupSensor):
         self._base_entity_ids: set[str] = set()
         self._history_task: Task[None] | None = None
         self._cancel_retry: Callable[[], None] | None = None
+        self._gap_task: Task[None] | None = None
+        self._cancel_gap_retry: Callable[[], None] | None = None
+        self._check_recorded_gaps = False
         self._repair_issue_id = f"{ISSUE_PENDING_ENERGY_REPORTS}_{self._group_id}"
         self._repair_entity_ids: tuple[str, ...] = ()
         self._cancel_repair_check: Callable[[], None] | None = None
@@ -352,7 +357,7 @@ class GroupEnergySensor(GroupSensor):
             self._accumulator.restore(stored, self._weights)
 
     async def async_added_to_hass(self) -> None:
-        """Register recovery and defer repair checks and history until startup."""
+        """Track outages and schedule a check of the group's Recorder history."""
         await super().async_added_to_hass()
         self._storage.energy_recovery_callbacks[self._group_id] = (
             self._async_resume_energy
@@ -362,6 +367,126 @@ class GroupEnergySensor(GroupSensor):
         if self._waiting_for_history:
             self.async_on_remove(self._async_cancel_import)
             self.async_on_remove(async_at_started(self.hass, self._async_start_import))
+        if is_entity_recorded(self.hass, self.entity_id):
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass, [self.entity_id], self._async_track_energy_outage
+                )
+            )
+            self.async_on_remove(self._async_cancel_gap_fill)
+            if not self._waiting_for_history:
+                self._check_recorded_gaps = True
+                self._async_start_gap_fill()
+
+    @callback
+    def _async_track_energy_outage(self, event: Event[EventStateChangedData]) -> None:
+        """Save the outage and queue its gap once a valid total is published."""
+        state = event.data["new_state"]
+        if state is None or self._waiting_for_history:
+            return
+        accumulator = self._accumulator
+        timestamp = state.last_updated_timestamp
+        if state.state == STATE_UNAVAILABLE:
+            previous = read_measurement(
+                event.data["old_state"], SensorDeviceClass.ENERGY
+            )
+            if previous is None or accumulator.outage is not None:
+                return
+            accumulator.outage = EnergyPoint(timestamp=timestamp, value=previous.value)
+        elif (outage := accumulator.outage) is not None:
+            if (reading := read_measurement(state, SensorDeviceClass.ENERGY)) is None:
+                return
+            accumulator.outage = None
+            if timestamp > outage["timestamp"]:
+                accumulator.pending_gaps.append(
+                    EnergyGap(
+                        start=outage,
+                        end=EnergyPoint(timestamp=timestamp, value=reading.value),
+                    )
+                )
+                self._async_start_gap_fill()
+        else:
+            previous = event.data["old_state"]
+            was_unavailable = previous is None or previous.state in (
+                STATE_UNAVAILABLE,
+                STATE_UNKNOWN,
+            )
+            if was_unavailable and (
+                read_measurement(state, SensorDeviceClass.ENERGY) is not None
+            ):
+                # The outage can have begun before the entity was loaded.
+                self._check_recorded_gaps = True
+                self._async_start_gap_fill()
+            return
+        self._storage.async_update(self._group_id, accumulator.snapshot())
+
+    @callback
+    def _async_start_gap_fill(self, _now: object = None) -> None:
+        """Run one background worker per sensor, after state events are queued."""
+        if self._gap_task is None and (
+            self._accumulator.pending_gaps or self._check_recorded_gaps
+        ):
+            if self._cancel_gap_retry is not None:
+                self._cancel_gap_retry()
+                self._cancel_gap_retry = None
+            self._gap_task = self._entry.async_create_background_task(
+                self.hass,
+                self._async_fill_gaps(),
+                "fill Electric Groups energy gaps",
+                eager_start=False,
+            )
+
+    async def _async_fill_gaps(self) -> None:
+        """Apply saved gaps, repair retained history, and retry Recorder failures."""
+        recorder = get_instance(self.hass)
+        gaps = self._accumulator.pending_gaps
+        checking_recorded_gaps = False
+        try:
+            while gaps or self._check_recorded_gaps:
+                checking_recorded_gaps = not gaps
+                if checking_recorded_gaps:
+                    self._check_recorded_gaps = False
+                    recorded_gaps = await async_recorder_job(
+                        recorder,
+                        partial(find_recorded_energy_gaps, entity_id=self.entity_id),
+                    )
+                    pending_starts = {gap["start"]["timestamp"] for gap in gaps}
+                    gaps.extend(
+                        gap
+                        for gap in recorded_gaps
+                        if gap["start"]["timestamp"] not in pending_starts
+                    )
+                    if recorded_gaps:
+                        self._storage.async_update(
+                            self._group_id, self._accumulator.snapshot()
+                        )
+                else:
+                    await async_recorder_job(
+                        recorder,
+                        partial(fill_energy_gap, entity_id=self.entity_id, gap=gaps[0]),
+                    )
+                    gaps.pop(0)
+                    self._storage.async_update(
+                        self._group_id, self._accumulator.snapshot()
+                    )
+        except (HomeAssistantError, SQLAlchemyError, ValueError) as err:
+            self._check_recorded_gaps |= checking_recorded_gaps
+            _LOGGER.warning(
+                "Energy gap interpolation for %s failed: %s", self.entity_id, err
+            )
+            self._cancel_gap_retry = async_call_later(
+                self.hass, _GAP_RETRY_DELAY, self._async_start_gap_fill
+            )
+        finally:
+            self._gap_task = None
+
+    @callback
+    def _async_cancel_gap_fill(self) -> None:
+        """Cancel gap jobs and retries while retaining their stored checkpoints."""
+        if self._cancel_gap_retry is not None:
+            self._cancel_gap_retry()
+        if self._gap_task is not None:
+            self._gap_task.cancel()
 
     @property
     def _waiting_for_reports(self) -> bool:

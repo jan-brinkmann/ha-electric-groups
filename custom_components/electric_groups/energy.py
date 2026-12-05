@@ -15,8 +15,22 @@ class MeterCheckpoint(TypedDict):
     weight: int
 
 
+class EnergyPoint(TypedDict):
+    """A group reading in kWh and the timestamp at which it is used."""
+
+    timestamp: float
+    value: float
+
+
+class EnergyGap(TypedDict):
+    """The measured endpoints of an outage awaiting Recorder interpolation."""
+
+    start: EnergyPoint
+    end: EnergyPoint
+
+
 class EnergyState(TypedDict):
-    """Persist totals, meter checkpoints, and recovery after a source outage."""
+    """Persist totals, meter checkpoints, and outstanding outage recovery."""
 
     total: float
     meters: dict[str, MeterCheckpoint]
@@ -24,11 +38,13 @@ class EnergyState(TypedDict):
     published_total: NotRequired[float | None]
     all_sources_available: NotRequired[bool | None]
     pending_reports: NotRequired[list[str]]
+    outage: NotRequired[EnergyPoint | None]
+    pending_gaps: NotRequired[list[EnergyGap]]
 
 
 @dataclass
 class EnergyAccumulator:
-    """Track signed changes, the published total, and recovery confirmations."""
+    """Track signed changes, recovery confirmations, and energy history gaps."""
 
     total: float = 0.0
     meters: dict[str, MeterCheckpoint] = field(default_factory=dict)
@@ -36,6 +52,8 @@ class EnergyAccumulator:
     published_total: float | None = None
     all_sources_available: bool | None = None
     pending_reports: set[str] = field(default_factory=set)
+    outage: EnergyPoint | None = None
+    pending_gaps: list[EnergyGap] = field(default_factory=list)
 
     def restore(self, state: EnergyState, weights: SourceWeights) -> None:
         """Restore totals and recovery state for the configured members."""
@@ -47,6 +65,8 @@ class EnergyAccumulator:
         )
         self.all_sources_available = state.get("all_sources_available")
         self.pending_reports = set(state.get("pending_reports", ())) & weights.keys()
+        self.outage = state.get("outage")
+        self.pending_gaps = state.get("pending_gaps", []).copy()
         self.meters = {
             ref: reading
             for ref, reading in state["meters"].items()
@@ -62,6 +82,8 @@ class EnergyAccumulator:
             published_total=self.published_total,
             all_sources_available=self.all_sources_available,
             pending_reports=sorted(self.pending_reports),
+            outage=self.outage,
+            pending_gaps=self.pending_gaps.copy(),
         )
 
     def update_availability(

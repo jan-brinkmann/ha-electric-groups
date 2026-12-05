@@ -32,6 +32,8 @@ Voraussetzung ist Home Assistant ab 2026.11.2.
 
 ### Über den Marketplace
 
+[![Electric Groups im Home-Assistant-Marketplace öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jan-brinkmann&repository=ha-electric-groups&category=integration)
+
 1. Öffne in Home Assistant **Einstellungen → Marketplace**. Wähle oben rechts die Option zum Hinzufügen über einen Link.
 2. Verbinde dein GitHub-Konto, falls der Marketplace dich dazu auffordert.
 3. Gib als GitHub-Link `https://github.com/jan-brinkmann/ha-electric-groups` ein und wähle **Hinzufügen**. Falls der Marketplace nach dem Typ fragt, wähle **Integration** und bestätige erneut mit **Hinzufügen**.
@@ -91,6 +93,8 @@ Auf der Geräteseite jeder Gruppe findest du unter **Konfiguration** den Schalte
 
 - **Ein (Standard für neue Gruppen).** Ist eine Energie- oder Leistungsentität nicht verfügbar, wird der entsprechende Gruppensensor ebenfalls als nicht verfügbar angezeigt. Nach einem Ausfall zeigt der Energiesensor erst wieder einen Wert an, wenn alle Energieentitäten wieder verfügbar sind und danach jeweils einen Messwert gemeldet haben. Auch eine erneute Meldung mit demselben Zählerstand zählt.
 - **Aus.** Die Gruppe rechnet mit den verfügbaren Messwerten. Meldet ein Energiezähler nach einem Ausfall wieder einen Wert, zählt die Gruppe ab seinem letzten gültigen Stand weiter. Fallen alle ausgewählten Leistungssensoren einer Summengruppe aus, zeigt sie 0 W. Eine Differenzgruppe braucht mindestens einen verfügbaren Basis-Leistungswert, um die Leistung anzuzeigen.
+
+Nach einem Ausfall interpoliert die Integration die Energiewerte der Gruppe rückwirkend linear vom letzten gültigen Wert vor dem Ausfall bis zum ersten gültigen Wert danach. Auch bereits gespeicherte Lücken werden beim Laden der Integration geschlossen, wenn der Recorder beide Messwerte noch hat. Die Zwischenwerte erscheinen im Sensorverlauf und im Energie-Dashboard. Öffne einen bereits angezeigten Verlauf erneut, um die rückwirkenden Änderungen zu sehen.
 
 Unter **Diagnose** auf der Geräteseite zeigen **Status der Energiequellen** und **Status der Leistungsquellen**, ob alle Quellen Messwerte liefern, nur ein Teil verfügbar ist oder die Gruppe auf neue Zählerstände wartet. In den Details stehen die Anzahl verfügbarer und konfigurierter Quellen sowie die Entitäts-IDs der Quellen mit fehlenden Messwerten oder ausstehenden Meldungen. Der Diagnosedownload enthält dieselben Statusangaben. Im Teil mit den Integrationsdaten stehen neutrale Bezeichnungen anstelle der Entitäts-IDs.
 

@@ -1,6 +1,8 @@
 """Exercise group configuration, live readings, and the Recorder handoff."""
 
-from datetime import timedelta
+from asyncio import timeout
+from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +11,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.components.recorder import Recorder
 from homeassistant.components.recorder.db_schema import Statistics, StatisticsShortTerm
+from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.components.recorder.models import (
     StatisticData,
     StatisticMeanType,
@@ -22,6 +25,8 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_UNIT_OF_MEASUREMENT,
+    COMPRESSED_STATE_LAST_UPDATED,
+    COMPRESSED_STATE_STATE,
     CONF_NAME,
     EVENT_STATE_CHANGED,
     STATE_OFF,
@@ -46,6 +51,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import (
     MockConfigEntry,
+    MockUser,
     async_capture_events,
     async_fire_time_changed,
 )
@@ -54,13 +60,18 @@ from pytest_homeassistant.components.diagnostics import (
     get_diagnostics_for_device,
 )
 from pytest_homeassistant.components.recorder.common import (
+    async_wait_purge_done,
     async_wait_recording_done,
     do_adhoc_statistics,
 )
-from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerator
+from pytest_homeassistant.typing import (
+    ClientSessionGenerator,
+    RecorderInstanceGenerator,
+    WebSocketGenerator,
+)
 from sqlalchemy.exc import SQLAlchemyError
 
-from custom_components.electric_groups import sensor
+from custom_components.electric_groups import ElectricGroupsEntry, interpolation, sensor
 from custom_components.electric_groups.const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
@@ -74,6 +85,7 @@ from custom_components.electric_groups.const import (
     ISSUE_PENDING_ENERGY_REPORTS,
     MEMBERS_PANEL_PATH,
 )
+from custom_components.electric_groups.energy import EnergyGap
 from custom_components.electric_groups.statistics import History, write_history
 
 
@@ -1274,3 +1286,515 @@ async def test_history_and_recorder_continuation(
         statistics_during_period, hass, now, None, {entity_id}, "5minute", None, {"sum"}
     )
     assert [row["sum"] for row in short_rows[entity_id]] == [live, later]
+
+
+@pytest.mark.parametrize("interruption", [None, "before_commit", "after_commit"])
+async def test_energy_outage_interpolates_history_and_dashboard(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: str | None,
+) -> None:
+    """Backfill a rising outage across hours and recover from interrupted writes."""
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    initial_period = hour - timedelta(minutes=5)
+    freezer.move_to(initial_period + timedelta(minutes=1))
+    await hass.async_start()
+    set_energy(hass, "sensor.meter_energy", 100)
+    set_power(hass, "sensor.meter_power", 100)
+    entry = await create_integration(hass)
+    await submit_group(
+        hass,
+        entry,
+        GROUP_SUM,
+        {
+            CONF_NAME: "Office",
+            CONF_ENERGY_ENTITIES: ["sensor.meter_energy"],
+            CONF_POWER_ENTITIES: ["sensor.meter_power"],
+        },
+    )
+    energy_id = "sensor.office_energy"
+    power_id = "sensor.office_power"
+    freezer.move_to(hour + timedelta(seconds=1))
+    do_adhoc_statistics(hass, start=initial_period)
+    await async_wait_recording_done(hass)
+
+    freezer.move_to(hour + timedelta(minutes=10))
+    set_energy(hass, "sensor.meter_energy", STATE_UNAVAILABLE)
+    set_power(hass, "sensor.meter_power", STATE_UNAVAILABLE)
+    assert_unavailable(hass, energy_id)
+    freezer.move_to(hour + timedelta(minutes=61))
+    for minute in (0, 5, 10, 55):
+        do_adhoc_statistics(hass, start=hour + timedelta(minutes=minute))
+    await async_wait_recording_done(hass)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert_unavailable(hass, energy_id)
+
+    def interrupt_fill(recorder: Recorder, entity_id: str, gap: EnergyGap) -> None:
+        """Simulate a failed transaction or a lost confirmation after commit."""
+        if interruption == "before_commit":
+            with patch.object(
+                interpolation, "_write_statistics", side_effect=SQLAlchemyError
+            ):
+                interpolation.fill_energy_gap(recorder, entity_id, gap)
+        else:
+            interpolation.fill_energy_gap(recorder, entity_id, gap)
+            raise HomeAssistantError("Interrupted after the Recorder commit")
+
+    with monkeypatch.context() as attempt:
+        if interruption is not None:
+            attempt.setattr(sensor, "fill_energy_gap", interrupt_fill)
+        freezer.move_to(hour + timedelta(minutes=110))
+        set_energy(hass, "sensor.meter_energy", 110)
+        assert_unavailable(hass, energy_id)
+        set_energy(hass, "sensor.meter_energy", 110)
+        set_power(hass, "sensor.meter_power", 100)
+        assert_value(hass, energy_id, 10)
+        await async_wait_recording_done(hass)
+
+    if interruption is not None:
+        freezer.move_to(hour + timedelta(minutes=112))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await async_wait_recording_done(hass)
+
+    freezer.move_to(hour + timedelta(minutes=116))
+    set_energy(hass, "sensor.meter_energy", 112)
+    assert_value(hass, energy_id, 12)
+    freezer.move_to(hour + timedelta(minutes=121))
+    for minute in (60, 65, 105, 110, 115):
+        do_adhoc_statistics(hass, start=hour + timedelta(minutes=minute))
+    await async_wait_recording_done(hass)
+
+    states = await hass.async_add_executor_job(
+        get_significant_states,
+        hass,
+        initial_period,
+        dt_util.utcnow(),
+        [energy_id, power_id],
+    )
+    assert all(state.state != STATE_UNAVAILABLE for state in states[energy_id])
+    assert any(state.state == STATE_UNAVAILABLE for state in states[power_id])
+    values = [float(state.state) for state in states[energy_id]]
+    assert values == sorted(values)
+    assert {0, 0.5, 5, 5.5, 10, 12} <= set(values)
+    assert values.count(0.5) == 1
+
+    short_rows = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        None,
+        {energy_id},
+        "5minute",
+        None,
+        {"sum", "state"},
+    )
+    by_minute = {
+        (row["start"] - hour.timestamp()) / 60: row for row in short_rows[energy_id]
+    }
+    for minute, value in [(10, 0.5), (55, 5), (60, 5.5), (105, 10), (115, 12)]:
+        assert by_minute[minute]["state"] == pytest.approx(value)
+        assert by_minute[minute]["sum"] == pytest.approx(value)
+
+    hourly = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        None,
+        {energy_id},
+        "hour",
+        None,
+        {"change"},
+    )
+    assert [row["change"] for row in hourly[energy_id]] == pytest.approx([5, 7])
+
+
+@pytest.mark.parametrize("subtrahend", [20, 30])
+async def test_energy_outage_interpolates_flat_and_falling_totals(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    subtrahend: int,
+) -> None:
+    """Fill a flat or falling group total in history and dashboard statistics."""
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    initial_period = hour - timedelta(minutes=5)
+    freezer.move_to(initial_period + timedelta(minutes=1))
+    await hass.async_start()
+    base = register_meter_device(hass, "base", "base_energy")
+    set_energy(hass, "sensor.base_energy", 100)
+    set_energy(hass, "sensor.sub_energy", 20)
+    entry = await create_integration(hass)
+    await submit_group(
+        hass,
+        entry,
+        GROUP_DIFFERENCE,
+        {
+            CONF_NAME: "Office",
+            CONF_BASE_DEVICE: base,
+            CONF_ENERGY_ENTITIES: ["sensor.sub_energy"],
+        },
+    )
+    energy_id = "sensor.office_energy"
+    assert_value(hass, energy_id, 0)
+    freezer.move_to(hour + timedelta(seconds=1))
+    do_adhoc_statistics(hass, start=initial_period)
+    await async_wait_recording_done(hass)
+
+    freezer.move_to(hour + timedelta(minutes=10))
+    set_energy(hass, "sensor.base_energy", STATE_UNAVAILABLE)
+    assert_unavailable(hass, energy_id)
+    freezer.move_to(hour + timedelta(minutes=61))
+    for minute in (10, 55):
+        do_adhoc_statistics(hass, start=hour + timedelta(minutes=minute))
+    await async_wait_recording_done(hass)
+
+    freezer.move_to(hour + timedelta(minutes=110))
+    set_energy(hass, "sensor.base_energy", 100)
+    set_energy(hass, "sensor.base_energy", 100)
+    set_energy(hass, "sensor.sub_energy", subtrahend)
+    delta = 20 - subtrahend
+    assert_value(hass, energy_id, delta)
+    await async_wait_recording_done(hass)
+
+    freezer.move_to(hour + timedelta(minutes=121))
+    for minute in (60, 115):
+        do_adhoc_statistics(hass, start=hour + timedelta(minutes=minute))
+    await async_wait_recording_done(hass)
+
+    states = await hass.async_add_executor_job(
+        get_significant_states,
+        hass,
+        initial_period,
+        dt_util.utcnow(),
+        [energy_id],
+    )
+    midpoint = hour + timedelta(hours=1, microseconds=-1)
+    midpoint_values = [
+        float(state.state)
+        for state in states[energy_id]
+        if state.last_updated == midpoint
+    ]
+    assert all(state.state != STATE_UNAVAILABLE for state in states[energy_id])
+    assert midpoint_values == pytest.approx([delta / 2])
+
+    short_rows = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        None,
+        {energy_id},
+        "5minute",
+        None,
+        {"state", "sum"},
+    )
+    expected_starts = [*range(10, 65, 5), 115]
+    assert [
+        (row["start"] - hour.timestamp()) / 60 for row in short_rows[energy_id]
+    ] == expected_starts
+    expected_values = [delta * minutes / 100 for minutes in range(5, 60, 5)] + [delta]
+    for field in ("state", "sum"):
+        assert [row[field] for row in short_rows[energy_id]] == pytest.approx(
+            expected_values
+        )
+
+    hourly = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        None,
+        {energy_id},
+        "hour",
+        None,
+        {"change"},
+    )
+    assert [row["change"] for row in hourly[energy_id]] == pytest.approx(
+        [delta / 2] * 2
+    )
+
+
+async def create_sum_group_with_meter(hass: HomeAssistant) -> ElectricGroupsEntry:
+    """Create the Office group with a single energy meter starting at 100 kWh."""
+    set_energy(hass, "sensor.meter_energy", 100)
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass,
+        entry,
+        GROUP_SUM,
+        {CONF_NAME: "Office", CONF_ENERGY_ENTITIES: ["sensor.meter_energy"]},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    return entry
+
+
+@pytest.mark.parametrize("enable_missing_statistics", [True])
+async def test_energy_gap_waits_for_recorder_startup(
+    async_setup_recorder_instance: RecorderInstanceGenerator,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Start Home Assistant with a closed gap and backfill after Recorder catch-up."""
+    hass.set_state(CoreState.starting)
+    recorder_mock = await async_setup_recorder_instance(hass)
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    initial_period = hour - timedelta(minutes=5)
+    freezer.move_to(initial_period + timedelta(minutes=1))
+    await create_sum_group_with_meter(hass)
+    energy_id = "sensor.office_energy"
+    freezer.move_to(hour + timedelta(seconds=1))
+    do_adhoc_statistics(hass, start=initial_period)
+    freezer.move_to(hour + timedelta(minutes=10))
+    set_energy(hass, "sensor.meter_energy", STATE_UNAVAILABLE)
+    assert_unavailable(hass, energy_id)
+    freezer.move_to(hour + timedelta(minutes=110))
+    set_energy(hass, "sensor.meter_energy", 110)
+    set_energy(hass, "sensor.meter_energy", 110)
+    assert_value(hass, energy_id, 10)
+
+    def fill_after_catchup(recorder: Recorder, entity_id: str, gap: EnergyGap) -> None:
+        """Verify Recorder created the hour's statistics before backfilling it."""
+        hourly = statistics_during_period(
+            hass, hour, hour + timedelta(hours=1), {entity_id}, "hour", None, {"sum"}
+        )
+        assert hourly[entity_id][0]["sum"] == pytest.approx(0)
+        interpolation.fill_energy_gap(recorder, entity_id, gap)
+
+    assert not recorder_mock.async_recorder_ready.is_set()
+    with patch.object(sensor, "fill_energy_gap", side_effect=fill_after_catchup):
+        async with timeout(10):
+            await hass.async_block_till_done()
+            await hass.async_start()
+            await hass.async_block_till_done(wait_background_tasks=True)
+    hourly = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        hour + timedelta(hours=1),
+        {energy_id},
+        "hour",
+        None,
+        {"sum"},
+    )
+    assert [row["sum"] for row in hourly[energy_id]] == pytest.approx([5])
+
+
+async def test_energy_gap_uses_recovery_recorded_before_crash(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Recover the original measured endpoint from Recorder after a lost save."""
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    freezer.move_to(hour - timedelta(minutes=4))
+    await hass.async_start()
+    entry = await create_sum_group_with_meter(hass)
+    energy_id = "sensor.office_energy"
+    freezer.move_to(hour + timedelta(seconds=1))
+    do_adhoc_statistics(hass, start=hour - timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+
+    freezer.move_to(hour + timedelta(minutes=10))
+    set_energy(hass, "sensor.meter_energy", STATE_UNAVAILABLE)
+    assert_unavailable(hass, energy_id)
+    saved = entry.runtime_data.states.copy()
+    freezer.move_to(hour + timedelta(minutes=61))
+    do_adhoc_statistics(hass, start=hour + timedelta(minutes=55))
+    await async_wait_recording_done(hass)
+
+    recovery = hour + timedelta(minutes=90)
+    freezer.move_to(recovery)
+    with patch.object(sensor, "fill_energy_gap", side_effect=SQLAlchemyError):
+        set_energy(hass, "sensor.meter_energy", 110)
+        set_energy(hass, "sensor.meter_energy", 110)
+        assert_value(hass, energy_id, 10)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    # Simulate the checkpoint surviving only up to the start of the outage.
+    entry.runtime_data.states.update(saved)
+    freezer.move_to(hour + timedelta(minutes=110))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    set_energy(hass, "sensor.meter_energy", 112)
+    assert_value(hass, energy_id, 12)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    states = await hass.async_add_executor_job(
+        get_significant_states, hass, hour, recovery + timedelta(seconds=1), [energy_id]
+    )
+    assert all(state.state != STATE_UNAVAILABLE for state in states[energy_id])
+    assert float(states[energy_id][-1].state) == pytest.approx(10)
+    hourly = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        hour + timedelta(hours=1),
+        {energy_id},
+        "hour",
+        None,
+        {"sum"},
+    )
+    assert [row["sum"] for row in hourly[energy_id]] == pytest.approx([6.25])
+
+
+async def test_energy_gap_fills_hours_after_raw_history_is_purged(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Persist hourly values for an expired gap even without recovery history."""
+    recorder_mock.keep_days = 1
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    freezer.move_to(hour - timedelta(minutes=4))
+    await hass.async_start()
+    entry = await create_sum_group_with_meter(hass)
+    energy_id = "sensor.office_energy"
+    freezer.move_to(hour + timedelta(seconds=1))
+    do_adhoc_statistics(hass, start=hour - timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+
+    freezer.move_to(hour + timedelta(minutes=10))
+    set_energy(hass, "sensor.meter_energy", STATE_UNAVAILABLE)
+    assert_unavailable(hass, energy_id)
+    freezer.move_to(hour + timedelta(minutes=110))
+    with patch.object(sensor, "fill_energy_gap", side_effect=SQLAlchemyError):
+        set_energy(hass, "sensor.meter_energy", 110)
+        set_energy(hass, "sensor.meter_energy", 110)
+        assert_value(hass, energy_id, 10)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    group_id = next(iter(entry.subentries))
+    assert entry.runtime_data.states[group_id]["pending_gaps"]
+
+    freezer.move_to(hour + timedelta(days=2))
+    await hass.services.async_call("recorder", "purge", {}, blocking=True)
+    await async_wait_purge_done(hass)
+    history = partial(get_significant_states, include_start_time_state=False)
+    assert not await hass.async_add_executor_job(
+        history, hass, hour, hour + timedelta(hours=2), [energy_id]
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert not entry.runtime_data.states[group_id]["pending_gaps"]
+    hourly = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        hour + timedelta(hours=1),
+        {energy_id},
+        "hour",
+        None,
+        {"sum"},
+    )
+    assert [row["sum"] for row in hourly[energy_id]] == pytest.approx([5])
+    assert not await hass.async_add_executor_job(
+        history, hass, hour, hour + timedelta(hours=2), [energy_id]
+    )
+
+
+async def test_history_panel_backfills_preexisting_energy_gaps(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    hass_admin_user: MockUser,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """Reopen History for a closed outage recorded before tracking was enabled."""
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    initial_period = hour - timedelta(minutes=5)
+    freezer.move_to(initial_period + timedelta(minutes=1))
+    await hass.async_start()
+    assert await async_setup_component(hass, "history", {})
+    energy_id = "sensor.office_energy"
+    recovery = hour + timedelta(minutes=110)
+
+    with patch.object(sensor.GroupEnergySensor, "_async_start_gap_fill"):
+        entry = await create_sum_group_with_meter(hass)
+        freezer.move_to(hour + timedelta(seconds=1))
+        do_adhoc_statistics(hass, start=initial_period)
+        await async_wait_recording_done(hass)
+        freezer.move_to(hour + timedelta(minutes=10))
+        set_energy(hass, "sensor.meter_energy", STATE_UNAVAILABLE)
+        freezer.move_to(hour + timedelta(minutes=61))
+        do_adhoc_statistics(hass, start=hour + timedelta(minutes=55))
+        await async_wait_recording_done(hass)
+        freezer.move_to(recovery)
+        set_energy(hass, "sensor.meter_energy", 110)
+        set_energy(hass, "sensor.meter_energy", 110)
+        assert_value(hass, energy_id, 10)
+        freezer.move_to(hour + timedelta(minutes=116))
+        set_energy(hass, "sensor.meter_energy", STATE_UNAVAILABLE)
+        await async_wait_recording_done(hass)
+
+    state = next(iter(entry.runtime_data.states.values()))
+    state.pop("outage")
+    state.pop("pending_gaps")
+    freezer.move_to(hour + timedelta(minutes=121))
+    (refresh_token,) = hass_admin_user.refresh_tokens.values()
+
+    async def read_history(end: datetime) -> list[dict]:
+        """Request the same compressed state history as the History panel."""
+        token = hass.auth.async_create_access_token(refresh_token)
+        async with await hass_ws_client(access_token=token) as client:
+            await client.send_json_auto_id(
+                {
+                    "type": "history/stream",
+                    "entity_ids": [energy_id],
+                    "start_time": initial_period.isoformat(),
+                    "end_time": end.isoformat(),
+                    "minimal_response": True,
+                    "no_attributes": True,
+                }
+            )
+            assert (await client.receive_json())["success"]
+            response = await client.receive_json()
+        return response["event"]["states"][energy_id]
+
+    view_end = hour + timedelta(hours=2)
+    before = await read_history(view_end)
+    states_before = [row[COMPRESSED_STATE_STATE] for row in before]
+    assert states_before.count(STATE_UNAVAILABLE) == 2
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    after = await read_history(view_end)
+    assert after[-1][COMPRESSED_STATE_STATE] == STATE_UNAVAILABLE
+    assert_unavailable(hass, energy_id)
+
+    freezer.move_to(hour + timedelta(minutes=125))
+    set_energy(hass, "sensor.meter_energy", 112)
+    set_energy(hass, "sensor.meter_energy", 112)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    freezer.move_to(hour + timedelta(minutes=126))
+    resumed = await read_history(dt_util.utcnow())
+    assert all(row[COMPRESSED_STATE_STATE] != STATE_UNAVAILABLE for row in resumed)
+    assert float(resumed[-1][COMPRESSED_STATE_STATE]) == pytest.approx(12)
+    closed_outage = [
+        row
+        for row in after
+        if row[COMPRESSED_STATE_LAST_UPDATED] <= recovery.timestamp()
+    ]
+    values = [float(row[COMPRESSED_STATE_STATE]) for row in closed_outage]
+    assert {0, 0.5, 5, 10} <= set(values)
+    assert values == sorted(values)
+
+    hourly = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        hour,
+        hour + timedelta(hours=1),
+        {energy_id},
+        "hour",
+        None,
+        {"change"},
+    )
+    assert [row["change"] for row in hourly[energy_id]] == pytest.approx([5])
