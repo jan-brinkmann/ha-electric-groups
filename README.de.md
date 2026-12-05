@@ -32,6 +32,8 @@ Voraussetzung ist Home Assistant ab 2026.11.2.
 
 ### Über den Marketplace
 
+[![Electric Groups im Home-Assistant-Marketplace öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jan-brinkmann&repository=ha-electric-groups&category=integration)
+
 1. Öffne in Home Assistant **Einstellungen → Marketplace**. Wähle oben rechts die Option zum Hinzufügen über einen Link.
 2. Verbinde dein GitHub-Konto, falls der Marketplace dich dazu auffordert.
 3. Gib als GitHub-Link `https://github.com/jan-brinkmann/ha-electric-groups` ein und wähle **Hinzufügen**. Falls der Marketplace nach dem Typ fragt, wähle **Integration** und bestätige erneut mit **Hinzufügen**.
