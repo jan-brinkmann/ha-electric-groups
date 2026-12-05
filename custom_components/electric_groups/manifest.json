@@ -1,6 +1,9 @@
 {
   "domain": "electric_groups",
   "name": "Electric Groups",
+  "after_dependencies": [
+    "http"
+  ],
   "categories": [
     "energy.meters_monitoring"
   ],
