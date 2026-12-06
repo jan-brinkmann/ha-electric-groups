@@ -69,6 +69,10 @@ Wenn du ein Gerät als Mitglied auswählst, übernimmt die Gruppe beim Speichern
 
 Bei einer Summengruppe bleibt der Gruppensensor für eine Messgröße ohne ausgewählte Entitäten nicht verfügbar.
 
+Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Die Tabellen zeigen die aktuellen Gruppen- und Sensorwerte einheitlich in kWh für Energie und in W für Leistung. Pro Sensor steht seine Rolle in der Berechnung. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät haben eigene Tabellen. Messwerte und Hinweise auf fehlende Werte oder ausstehende Zählerstandsmeldungen werden laufend aktualisiert. Über den Geräte- oder Sensornamen öffnest du die jeweilige Detailansicht in Home Assistant.
+
+Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich deine Auswahl.
+
 ### Gruppe bearbeiten oder entfernen
 
 Öffne unter **Einstellungen → Geräte & Dienste → Electric Groups** das Menü neben der Gruppe. Dort kannst du die Gruppe bearbeiten oder entfernen. Beim Bearbeiten kannst du den Namen und die Auswahl der Geräte und Sensoren ändern. Bei einer Differenzgruppe kannst du auch ein anderes Basisgerät wählen.
@@ -87,12 +91,30 @@ Beim **Import der Energiehistorie** verrechnet die Gruppe die bereits aufgezeich
 
 Geräte können vorübergehend nicht verfügbar sein, etwa wenn ein Cloud-Dienst ausfällt oder die Funkverbindung abbricht.
 
-Auf der Geräteseite jeder Gruppe findest du unter **Konfiguration** den Schalter **Alle Entitäten erforderlich**. Die Einstellung gilt für Energie und Leistung jeweils separat und wird für jede Gruppe gespeichert.
+Auf der Geräteseite jeder Gruppe findest du unter **Konfiguration** den Schalter **Alle Entitäten erforderlich**. Die Einstellung wird pro Gruppe gespeichert. Energie- und Leistungssensor prüfen jeweils ihre eigenen Quellen.
 
 - **Ein (Standard für neue Gruppen).** Ist eine Energie- oder Leistungsentität nicht verfügbar, wird der entsprechende Gruppensensor ebenfalls als nicht verfügbar angezeigt. Nach einem Ausfall zeigt der Energiesensor erst wieder einen Wert an, wenn alle Energieentitäten wieder verfügbar sind und danach jeweils einen Messwert gemeldet haben. Auch eine erneute Meldung mit demselben Zählerstand zählt.
 - **Aus.** Die Gruppe rechnet mit den verfügbaren Messwerten. Meldet ein Energiezähler nach einem Ausfall wieder einen Wert, zählt die Gruppe ab seinem letzten gültigen Stand weiter. Fallen alle ausgewählten Leistungssensoren einer Summengruppe aus, zeigt sie 0 W. Eine Differenzgruppe braucht mindestens einen verfügbaren Basis-Leistungswert, um die Leistung anzuzeigen.
 
 Nach einem Ausfall interpoliert die Integration die Energiewerte der Gruppe rückwirkend linear vom letzten gültigen Wert vor dem Ausfall bis zum ersten gültigen Wert danach. Auch bereits gespeicherte Lücken werden beim Laden der Integration geschlossen, wenn der Recorder beide Messwerte noch hat. Die Zwischenwerte erscheinen im Sensorverlauf und im Energie-Dashboard. Öffne einen bereits angezeigten Verlauf erneut, um die rückwirkenden Änderungen zu sehen.
+
+### Status der Energie- und Leistungsquellen
+
+Unter **Diagnose** auf der Geräteseite zeigen **Status der Energiequellen** und **Status der Leistungsquellen**, welche Messwerte der Gruppe zur Verfügung stehen und warum ein Gruppenwert gegebenenfalls fehlt.
+
+| Status | Messgröße | Alle Entitäten erforderlich | Bedeutung |
+| --- | --- | --- | --- |
+| Alle Quellen verfügbar | Energie und Leistung | Ein oder aus | Alle konfigurierten Quellen liefern gültige Messwerte. Der Gruppensensor ist verfügbar. |
+| Messwert aus einem Teil der Quellen | Energie und Leistung | Aus | Nur ein Teil der Quellen liefert gültige Messwerte. Die Gruppe berechnet ihren Wert aus den verfügbaren Quellen. Bei der Leistung einer Differenzgruppe gehört dazu mindestens ein gültiger Basis-Leistungswert. |
+| Erforderliche Quellen fehlen | Energie und Leistung | Ein | Nur ein Teil der Quellen liefert gültige Messwerte. Weil die Gruppe Werte von allen Quellen benötigt, ist der Gruppensensor nicht verfügbar. |
+| Keine Messwerte verfügbar | Energie und Leistung | Ein oder aus | Mindestens eine Quelle ist konfiguriert. Für diese Messgröße liegt derzeit kein gültiger Messwert vor. Bei ausgeschaltetem Schalter kann der bisherige Energieverbrauch sichtbar bleiben. Eine Summengruppe zeigt dann 0 W an. |
+| Keine Quellen konfiguriert | Energie und Leistung | Ein oder aus | Für diese Messgröße sind der Gruppe keine Quellen zugeordnet. |
+| Wartet auf neue Zählerstände | Energie | Ein | Nach einem Ausfall sind alle Energiequellen wieder verfügbar. Die Gruppe wartet noch auf mindestens eine erneute Zählerstandsmeldung, bevor sie wieder einen Energiewert anzeigt. |
+| Energiehistorie wird übernommen | Energie | Ein oder aus | Die Gruppe importiert Verbrauchsdaten aus dem Recorder. Der Gruppen-Energiesensor ist während des Imports nicht verfügbar. |
+| Kein Basis-Leistungswert verfügbar | Leistung einer Differenzgruppe | Ein oder aus | Keine Leistungsquelle des Basisgeräts liefert einen gültigen Messwert. Die Gruppenleistung ist auch bei ausgeschaltetem Schalter nicht verfügbar. |
+| Messsensor inaktiv | Energie und Leistung | Ein oder aus | Für diese Messgröße sind Quellen konfiguriert. Der Gruppensensor ist inaktiv, etwa wenn seine Entität in Home Assistant deaktiviert ist. |
+
+Die Details zeigen die Anzahl verfügbarer und konfigurierter Quellen sowie die Entitäts-IDs der Quellen mit fehlenden Messwerten oder ausstehenden Meldungen. Der Diagnosedownload enthält dieselben Statusangaben und verwendet für die Quellen neutrale Bezeichnungen.
 
 Wenn alle Energieentitäten nach einem Ausfall wieder gültige Werte anzeigen und nach einer Minute noch Meldungen fehlen, erscheint die Gruppe unter **Einstellungen → Reparaturen**. Nach einem Neustart beginnt diese Wartezeit frühestens, wenn Home Assistant vollständig gestartet ist.
 

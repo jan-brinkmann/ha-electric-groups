@@ -6,6 +6,7 @@ from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter
 
 DOMAIN = "electric_groups"
 NAME = "Electric Groups"
+MEMBERS_PANEL_PATH = "electric-groups-members"
 
 GROUP_SUM = "sum"
 GROUP_DIFFERENCE = "difference"
@@ -18,6 +19,11 @@ CONF_BASE_DEVICE = "base_device"
 CONF_IMPORT_HISTORY = "import_history"
 CONF_REQUIRE_ALL_SOURCES_DEFAULT = "require_all_sources_default"
 CONF_SOURCES = "sources"
+
+ENTITY_FIELDS = {
+    CONF_ENERGY_ENTITIES: SensorDeviceClass.ENERGY,
+    CONF_POWER_ENTITIES: SensorDeviceClass.POWER,
+}
 
 MEASUREMENTS = {
     SensorDeviceClass.ENERGY: (EnergyConverter, UnitOfEnergy.KILO_WATT_HOUR),
