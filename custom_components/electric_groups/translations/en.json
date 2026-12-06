@@ -126,6 +126,9 @@
       "power": {
         "name": "Power"
       },
+      "deviation": {
+        "name": "Deviation"
+      },
       "energy_source_status": {
         "name": "Energy source status",
         "state": {

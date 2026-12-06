@@ -22,7 +22,11 @@ from homeassistant.components.recorder.statistics import statistics_during_perio
 from homeassistant.components.repairs import DOMAIN as REPAIRS_DOMAIN
 from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
-from homeassistant.config_entries import ConfigEntry, ConfigSubentry
+from homeassistant.config_entries import (
+    RELOAD_AFTER_UPDATE_DELAY,
+    ConfigEntry,
+    ConfigSubentry,
+)
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_UNIT_OF_MEASUREMENT,
@@ -190,10 +194,19 @@ def assert_unavailable(hass: HomeAssistant, entity_id: str) -> None:
     assert state is not None and state.state == STATE_UNAVAILABLE
 
 
+async def enable_deviation(hass: HomeAssistant, entity_id: str) -> None:
+    """Enable a deviation entity in the registry and run Home Assistant's reload."""
+    er.async_get(hass).async_update_entity(entity_id, disabled_by=None)
+    async_fire_time_changed(
+        hass, dt_util.utcnow() + timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1)
+    )
+    await hass.async_block_till_done()
+
+
 async def test_sum_group_device_and_entity_selection(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Create a virtual device and deduplicate a device sensor selected explicitly."""
+    """Deduplicate a meter and compare unrounded values after enabling deviation."""
     entry = await create_integration(hass)
     duplicate = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": "user"}
@@ -223,8 +236,8 @@ async def test_sum_group_device_and_entity_selection(
         device_id=device.id,
         suggested_object_id="plug_power",
     )
-    set_energy(hass, meter.entity_id, 10000, UnitOfEnergy.WATT_HOUR)
-    set_energy(hass, "sensor.lamp_energy", 5)
+    set_energy(hass, meter.entity_id, 10000.4, UnitOfEnergy.WATT_HOUR)
+    set_energy(hass, "sensor.lamp_energy", 5.0004)
     set_power(hass, power.entity_id, 0.2, UnitOfPower.KILO_WATT)
     set_power(hass, "sensor.lamp_power", 25)
 
@@ -243,20 +256,35 @@ async def test_sum_group_device_and_entity_selection(
     (subentry,) = entry.subentries.values()
     energy = registry.async_get("sensor.lights_energy")
     group_power = registry.async_get("sensor.lights_power")
+    deviation = registry.async_get("sensor.lights_deviation")
     switch = registry.async_get("switch.lights_require_all_entities")
     assert energy is not None and group_power is not None and switch is not None
+    assert deviation is not None
+    assert deviation.entity_category == EntityCategory.DIAGNOSTIC
+    assert deviation.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(deviation.entity_id) is None
     assert (
         energy.device_id is not None
         and energy.device_id == group_power.device_id == switch.device_id
     )
+    assert deviation.device_id == energy.device_id
     assert (
         energy.config_subentry_id
         == group_power.config_subentry_id
+        == deviation.config_subentry_id
         == switch.config_subentry_id
         == subentry.subentry_id
     )
     assert_value(hass, energy.entity_id, 0)
     assert_value(hass, group_power.entity_id, 225)
+    await enable_deviation(hass, deviation.entity_id)
+    assert_value(hass, deviation.entity_id, -15.0008)
+    deviation_state = hass.states.get(deviation.entity_id)
+    assert deviation_state is not None
+    assert (
+        deviation_state.attributes[ATTR_UNIT_OF_MEASUREMENT]
+        == UnitOfEnergy.KILO_WATT_HOUR
+    )
     switch_state = hass.states.get(switch.entity_id)
     assert switch_state is not None and switch_state.state == STATE_ON
     await hass.services.async_call(
@@ -266,12 +294,13 @@ async def test_sum_group_device_and_entity_selection(
     renamed = registry.async_update_entity(
         meter.entity_id, new_entity_id="sensor.renamed_meter"
     )
-    set_energy(hass, renamed.entity_id, 11000, UnitOfEnergy.WATT_HOUR)
-    set_energy(hass, "sensor.lamp_energy", 6)
+    set_energy(hass, renamed.entity_id, 11000.4, UnitOfEnergy.WATT_HOUR)
+    set_energy(hass, "sensor.lamp_energy", 6.0004)
     set_power(hass, power.entity_id, STATE_UNAVAILABLE, UnitOfPower.KILO_WATT)
     await hass.async_block_till_done()
     assert_value(hass, energy.entity_id, 2)
     assert_value(hass, group_power.entity_id, 25)
+    assert_value(hass, deviation.entity_id, -15.0008)
     set_power(hass, "sensor.lamp_power", STATE_UNAVAILABLE)
     assert_value(hass, group_power.entity_id, 0)
     set_power(hass, power.entity_id, 0.2, UnitOfPower.KILO_WATT)
@@ -281,6 +310,7 @@ async def test_sum_group_device_and_entity_selection(
     assert hass.config_entries.async_remove_subentry(entry, subentry.subentry_id)
     await hass.async_block_till_done()
     assert not registry.async_get(energy.entity_id)
+    assert not registry.async_get(deviation.entity_id)
     assert not registry.async_get(switch.entity_id)
     assert not devices.async_get(energy.device_id)
 
@@ -292,7 +322,7 @@ async def test_group_members_page(
     hass_ws_client: WebSocketGenerator,
     hass_read_only_access_token: str,
 ) -> None:
-    """Resolve group measurements, units, member links, roles, and a migrated base."""
+    """Expose the deviation after opt-in and resolve measurements and member roles."""
     assert await async_setup_component(hass, "websocket_api", {})
     # The panel registers after Frontend starts, without needing its JS bundle here.
     hass.config.components.add("frontend")
@@ -380,6 +410,14 @@ async def test_group_members_page(
         ("sensor.standalone_power", None, "power", "inactive"),
     ]
     assert all(source["issue"] is None for source in sensors)
+
+    deviation_id = "sensor.remaining_deviation"
+    await enable_deviation(hass, deviation_id)
+    await ws.send_json_auto_id(command)
+    assert (await ws.receive_json())["result"]["group_entities"] == {
+        "energy": "sensor.remaining_energy",
+        "deviation": deviation_id,
+    }
 
     readonly_ws = await hass_ws_client(access_token=hass_read_only_access_token)
     await readonly_ws.send_json_auto_id(command)
@@ -496,7 +534,7 @@ async def test_group_members_live_source_issues(
 async def test_existing_sum_group_gets_availability_switch(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Keep the legacy default and wait for fresh energy readings when enabled."""
+    """Restore a legacy group's deviation and wait for fresh readings in strict mode."""
     entry = await create_integration(hass)
     set_energy(hass, "sensor.light_energy", 10)
     set_energy(hass, "sensor.plug_energy", 5)
@@ -526,11 +564,12 @@ async def test_existing_sum_group_gets_availability_switch(
         await hass.async_block_till_done()
     switch_id = "switch.kitchen_require_all_entities"
     energy_id, power_id = "sensor.kitchen_energy", "sensor.kitchen_power"
+    deviation_id = "sensor.kitchen_deviation"
     assert hass.states.get(switch_id) is None
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
+    await enable_deviation(hass, deviation_id)
     state = hass.states.get(switch_id)
     assert state is not None and state.state == STATE_OFF
+    assert_value(hass, deviation_id, -15)
 
     set_power(hass, "sensor.plug_power", STATE_UNAVAILABLE)
     assert_value(hass, power_id, 100)
@@ -548,6 +587,7 @@ async def test_existing_sum_group_gets_availability_switch(
     # A cached lower reading on reconnection must not count as a meter reset.
     set_energy(hass, "sensor.plug_energy", 4)
     assert_unavailable(hass, energy_id)
+    assert_unavailable(hass, deviation_id)
     set_energy(hass, "sensor.light_energy", 12)
     assert_unavailable(hass, energy_id)
     assert await hass.config_entries.async_reload(entry.entry_id)
@@ -555,6 +595,7 @@ async def test_existing_sum_group_gets_availability_switch(
     assert_unavailable(hass, energy_id)
     set_energy(hass, "sensor.plug_energy", 6)
     assert_value(hass, energy_id, 3)
+    assert_value(hass, deviation_id, -15)
 
     set_energy(hass, "sensor.plug_energy", STATE_UNAVAILABLE)
     set_power(hass, "sensor.plug_power", STATE_UNAVAILABLE)
@@ -564,6 +605,7 @@ async def test_existing_sum_group_gets_availability_switch(
     )
     assert_value(hass, energy_id, 4)
     assert_value(hass, power_id, 100)
+    assert_unavailable(hass, deviation_id)
 
 
 @pytest.mark.parametrize(
@@ -1037,7 +1079,7 @@ async def test_difference_power_sensor_follows_base_device(
 async def test_difference_outage_reload_and_reconfigure(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Apply pending readings at the base's pace across outages and reloads."""
+    """Compare live member readings with group energy published at the base's pace."""
     entry = await create_integration(hass)
     base = register_meter_device(hass, "base", "upstream", "upstream_power")
     set_energy(hass, "sensor.upstream", 10)
@@ -1063,6 +1105,8 @@ async def test_difference_outage_reload_and_reconfigure(
     result = await manager.async_configure(form["flow_id"], valid)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
+    deviation_id = "sensor.strip_deviation"
+    await enable_deviation(hass, deviation_id)
     switch_id = "switch.strip_require_all_entities"
     await hass.services.async_call(
         "switch", "turn_off", {"entity_id": switch_id}, blocking=True
@@ -1070,24 +1114,30 @@ async def test_difference_outage_reload_and_reconfigure(
 
     entity_id = "sensor.strip_energy"
     assert_value(hass, "sensor.strip_power", 150)
+    assert_value(hass, deviation_id, -6)
     initial = hass.states.get(entity_id)
     assert initial is not None
     last_reported = initial.last_reported
     set_energy(hass, "sensor.downstream", 5)
     assert_value(hass, entity_id, 0)
+    assert_value(hass, deviation_id, -5)
     assert initial.last_reported == last_reported
     set_energy(hass, "sensor.upstream", 10)
     assert_value(hass, entity_id, -1)
+    assert_value(hass, deviation_id, -6)
     set_energy(hass, "sensor.upstream", STATE_UNAVAILABLE)
     set_energy(hass, "sensor.downstream", 6)
     set_energy(hass, "sensor.downstream", STATE_UNAVAILABLE)
     assert_value(hass, entity_id, -2)
+    assert_unavailable(hass, deviation_id)
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert_value(hass, entity_id, -2)
     set_energy(hass, "sensor.upstream", 13)
     assert_value(hass, entity_id, 1)
+    assert_unavailable(hass, deviation_id)
     set_energy(hass, "sensor.downstream", 6)
+    assert_value(hass, deviation_id, -6)
     set_power(hass, "sensor.downstream_power", 80)
     assert_value(hass, "sensor.strip_power", 120)
 
@@ -1126,6 +1176,7 @@ async def test_difference_outage_reload_and_reconfigure(
     switch_state = hass.states.get(switch_id)
     assert switch_state is not None and switch_state.state == STATE_OFF
     assert_value(hass, entity_id, 1)
+    assert_value(hass, deviation_id, 24)
 
     # Keep the increment before the reset and the reading after it.
     set_energy(hass, "sensor.another", 31)

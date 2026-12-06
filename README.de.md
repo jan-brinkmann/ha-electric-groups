@@ -73,6 +73,8 @@ Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der G
 
 Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich deine Auswahl.
 
+Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und in der Mitgliederübersicht. Er zeigt die Gruppenenergie abzüglich der aktuellen Zählerstände in kWh. Bei einer Summengruppe werden die Zählerstände addiert. Bei einer Differenzgruppe werden die Mitglieder vom Basiswert abgezogen. Die Berechnung verwendet ungerundete Werte. Fehlt der Gruppenwert oder ein benötigter Zählerstand, ist die Abweichung nicht verfügbar.
+
 ### Gruppe bearbeiten oder entfernen
 
 Öffne unter **Einstellungen → Geräte & Dienste → Electric Groups** das Menü neben der Gruppe. Dort kannst du die Gruppe bearbeiten oder entfernen. Beim Bearbeiten kannst du den Namen und die Auswahl der Geräte und Sensoren ändern. Bei einer Differenzgruppe kannst du auch ein anderes Basisgerät wählen.
@@ -84,6 +86,8 @@ Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, spe
 Der **Leistungssensor** zeigt die aktuelle Leistung in W. Der **Energiesensor** berechnet den Verbrauch in kWh aus den Änderungen der Zählerstände. Ohne Historienimport beginnt der Gruppenverbrauch bei 0 kWh.
 
 Bei einer Differenzgruppe aktualisiert sich der Energieverbrauch im Normalbetrieb, sobald der Energiesensor des Basisgeräts einen Zählerstand meldet.
+
+Die Abweichung kann sich aus unterschiedlichen Startzählerständen oder aus neueren Meldungen der Mitglieder vor der nächsten Meldung des Basisgeräts ergeben.
 
 Beim **Import der Energiehistorie** verrechnet die Gruppe die bereits aufgezeichneten Verbrauchsdaten. Bei einem Zähler ohne Verlaufsdaten dient der erste aktuelle Messwert als Ausgangspunkt. Wenn du die Verlaufsaufzeichnung eingeschränkt hast, achte darauf, dass Home Assistant auch den Energiesensor der Gruppe aufzeichnet.
 
