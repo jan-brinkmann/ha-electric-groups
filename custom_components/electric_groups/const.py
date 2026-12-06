@@ -20,6 +20,11 @@ CONF_IMPORT_HISTORY = "import_history"
 CONF_REQUIRE_ALL_SOURCES_DEFAULT = "require_all_sources_default"
 CONF_SOURCES = "sources"
 
+ENTITY_FIELDS = {
+    CONF_ENERGY_ENTITIES: SensorDeviceClass.ENERGY,
+    CONF_POWER_ENTITIES: SensorDeviceClass.POWER,
+}
+
 MEASUREMENTS = {
     SensorDeviceClass.ENERGY: (EnergyConverter, UnitOfEnergy.KILO_WATT_HOUR),
     SensorDeviceClass.POWER: (PowerConverter, UnitOfPower.WATT),

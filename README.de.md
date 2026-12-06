@@ -69,7 +69,7 @@ Wenn du ein Gerät als Mitglied auswählst, übernimmt die Gruppe beim Speichern
 
 Bei einer Summengruppe bleibt der Gruppensensor für eine Messgröße ohne ausgewählte Entitäten nicht verfügbar.
 
-Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Von dort kommst du direkt zu den Geräteseiten der Mitglieder. Bei Differenzgruppen steht das Basisgerät separat. Sensoren ohne zugehöriges Gerät stehen in einer eigenen Liste.
+Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Unter jedem Mitglied siehst du die Energie- und Leistungssensoren und ihre Rolle in der Berechnung. Bei Differenzgruppen steht das Basisgerät separat. Sensoren ohne zugehöriges Gerät stehen in einer eigenen Liste. Fehlende Messwerte und ausstehende Zählerstandsmeldungen werden laufend aktualisiert. Über den Geräte- oder Sensornamen öffnest du die jeweilige Detailansicht in Home Assistant.
 
 ### Gruppe bearbeiten oder entfernen
 

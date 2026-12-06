@@ -69,7 +69,7 @@ When you save a group, it includes all enabled, compatible sensors from each sel
 
 A sum group sensor is unavailable if you select no entities for that measurement.
 
-The configuration link under **Device info** on the group device page opens the members overview. From there, you can open each member's device page. For difference groups, the overview shows the base device separately. Sensors without a device appear in their own list.
+The configuration link under **Device info** on the group device page opens the members overview. It lists each member's energy and power sensors and their roles in the calculation. For difference groups, the base device appears separately. Sensors without a device appear in their own list. The overview marks missing readings and pending meter reports as they change. Select a device or sensor name to open its details in Home Assistant.
 
 ### Edit or remove a group
 

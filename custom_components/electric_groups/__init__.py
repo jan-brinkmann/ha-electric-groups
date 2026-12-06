@@ -27,7 +27,7 @@ from .const import (
 )
 from .energy import EnergyState
 from .members import async_register_members_panel
-from .source_status import SourceStatus
+from .source_status import SourceStatus, source_status_signal
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -93,11 +93,6 @@ type ElectricGroupsEntry = ConfigEntry[GroupStorage]
 def availability_signal(group_id: str) -> str:
     """Return the signal sent when the group's availability setting changes."""
     return f"{DOMAIN}_source_availability_{group_id}"
-
-
-def source_status_signal(group_id: str, kind: SensorDeviceClass) -> str:
-    """Return the signal for changes to one group measurement's source status."""
-    return f"{DOMAIN}_source_status_{group_id}_{kind}"
 
 
 def group_device_info(group: ConfigSubentry) -> DeviceInfo:

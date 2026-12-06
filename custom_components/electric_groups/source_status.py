@@ -4,6 +4,15 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from homeassistant.components.sensor import SensorDeviceClass
+
+from .const import DOMAIN
+
+
+def source_status_signal(group_id: str, kind: SensorDeviceClass) -> str:
+    """Return the signal for changes to one group measurement's source status."""
+    return f"{DOMAIN}_source_status_{group_id}_{kind}"
+
 
 class SourceStatusState(StrEnum):
     """List the translatable statuses shown independently of the measurement."""

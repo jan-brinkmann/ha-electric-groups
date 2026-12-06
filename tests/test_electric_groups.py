@@ -292,7 +292,7 @@ async def test_group_members_page(
     hass_ws_client: WebSocketGenerator,
     hass_read_only_access_token: str,
 ) -> None:
-    """Resolve member links, inactive selections and a migrated base via WebSocket."""
+    """Resolve member links, sensor roles and a migrated base via WebSocket."""
     assert await async_setup_component(hass, "websocket_api", {})
     # The panel registers after Frontend starts, without needing its JS bundle here.
     hass.config.components.add("frontend")
@@ -342,7 +342,9 @@ async def test_group_members_page(
     ws = await hass_ws_client()
     command = {"type": f"{DOMAIN}/members", "group_id": group_id}
     await ws.send_json_auto_id(command)
-    assert (await ws.receive_json())["result"] == {
+    overview = (await ws.receive_json())["result"]
+    sensors = overview.pop("sensors")
+    assert overview == {
         "group": {"id": group_device.id, "name": "Remaining"},
         "base": {"id": base, "name": "Main meter"},
         "members": [
@@ -353,6 +355,23 @@ async def test_group_members_page(
         "entities": ["sensor.standalone_meter"],
         "inactive_entities": ["sensor.display_power", "sensor.standalone_power"],
     }
+    assert [
+        (
+            source["entity_id"],
+            source["device_id"],
+            source["measurement"],
+            source["role"],
+        )
+        for source in sensors
+    ] == [
+        ("sensor.base_meter", base, "energy", "base"),
+        ("sensor.computer_meter", individual, "energy", "subtract"),
+        ("sensor.plug_meter", member, "energy", "subtract"),
+        ("sensor.standalone_meter", None, "energy", "subtract"),
+        ("sensor.display_power", power_only, "power", "inactive"),
+        ("sensor.standalone_power", None, "power", "inactive"),
+    ]
+    assert all(source["issue"] is None for source in sensors)
 
     readonly_ws = await hass_ws_client(access_token=hass_read_only_access_token)
     await readonly_ws.send_json_auto_id(command)
@@ -363,7 +382,11 @@ async def test_group_members_page(
     )
     set_energy(hass, renamed.entity_id, 3)
     await ws.send_json_auto_id(command)
-    assert (await ws.receive_json())["result"]["members"][0]["id"] == individual
+    overview = (await ws.receive_json())["result"]
+    assert overview["members"][0]["id"] == individual
+    assert "sensor.renamed_computer_meter" in {
+        source["entity_id"] for source in overview["sensors"]
+    }
 
     # Model the registry after Home Assistant splits a multi-entry device.
     old_base_id = "0" * 32
@@ -382,6 +405,11 @@ async def test_group_members_page(
     await ws.send_json_auto_id(command)
     migrated = (await ws.receive_json())["result"]
     assert migrated["base"] == {"id": base, "name": "Main meter"}
+    assert {
+        source["device_id"]
+        for source in migrated["sensors"]
+        if source["role"] == "base"
+    } == {base}
     assert {item["id"] for item in migrated["members"]} == {
         individual,
         member,
@@ -392,6 +420,65 @@ async def test_group_members_page(
     await hass.async_block_till_done()
     await ws.send_json_auto_id(command)
     assert (await ws.receive_json())["error"]["code"] == "not_found"
+
+
+async def test_group_members_live_source_issues(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    hass_read_only_access_token: str,
+) -> None:
+    """Stream source issues to the panel and stop updates after unsubscribing."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    entry = await create_integration(hass)
+    energy_id = "sensor.source_energy"
+    power_id = "sensor.source_power"
+    device_id = register_meter_device(hass, "Source", "source_energy", "source_power")
+    set_energy(hass, energy_id, 15)
+    set_power(hass, power_id, 30)
+    result = await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Total", CONF_DEVICES: [device_id]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group_id,) = entry.subentries
+    command = {"type": f"{DOMAIN}/members", "group_id": group_id, "subscribe": True}
+    readonly_ws = await hass_ws_client(access_token=hass_read_only_access_token)
+    await readonly_ws.send_json_auto_id(command)
+    assert (await readonly_ws.receive_json())["error"]["code"] == "unauthorized"
+
+    ws = await hass_ws_client()
+    await ws.send_json_auto_id(command)
+    result = await ws.receive_json()
+    assert result["success"]
+    subscription = result["id"]
+
+    async def read_sources() -> dict[str, dict]:
+        """Return the sensors from the next update for this subscription."""
+        message = await ws.receive_json()
+        assert message["type"] == "event" and message["id"] == subscription
+        return {source["entity_id"]: source for source in message["event"]["sensors"]}
+
+    initial = await read_sources()
+    assert initial[energy_id]["role"] == initial[power_id]["role"] == "add"
+    assert initial[energy_id]["issue"] is initial[power_id]["issue"] is None
+
+    set_power(hass, power_id, STATE_UNAVAILABLE)
+    assert (await read_sources())[power_id]["issue"] == "missing"
+    set_energy(hass, energy_id, STATE_UNAVAILABLE)
+    assert (await read_sources())[energy_id]["issue"] == "missing"
+    set_energy(hass, energy_id, 16)
+    assert (await read_sources())[energy_id]["issue"] == "pending"
+    set_energy(hass, energy_id, 16)
+    assert (await read_sources())[energy_id]["issue"] is None
+
+    await ws.send_json_auto_id(
+        {"type": "unsubscribe_events", "subscription": subscription}
+    )
+    assert (await ws.receive_json())["success"]
+    set_power(hass, power_id, 30)
+    await ws.send_json_auto_id({"type": "ping"})
+    assert (await ws.receive_json())["type"] == "pong"
 
 
 async def test_existing_sum_group_gets_availability_switch(
