@@ -25,7 +25,8 @@ const messages = {
     autoRefresh: "Update automatically",
     limitEnergyDecimals: "Limit kWh to three decimal places",
     energyNote: "Group energy is calculated from changes in the meter readings.",
-    measurements: { energy: "Energy", power: "Power" },
+    deviationNote: "Deviation is group energy minus the current meter readings combined according to their roles. It uses unrounded readings.",
+    measurements: { energy: "Energy", power: "Power", deviation: "Deviation" },
     roles: {
       base: "Base reading",
       add: "Added",
@@ -54,7 +55,8 @@ const messages = {
     autoRefresh: "Automatisch aktualisieren",
     limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
-    measurements: { energy: "Energie", power: "Leistung" },
+    deviationNote: "Die Abweichung ist die Gruppenenergie abzüglich der nach Rolle verrechneten aktuellen Zählerstände. Die Berechnung verwendet ungerundete Werte.",
+    measurements: { energy: "Energie", power: "Leistung", deviation: "Abweichung" },
     roles: {
       base: "Basiswert",
       add: "Wird addiert",
@@ -284,7 +286,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render the group readings and source tables, preserving device groupings. */
+  /** Render group readings, deviation, and source tables with their device groupings. */
   #showMembers(
     {
       group,
@@ -319,12 +321,20 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         label.scope = "row";
         label.textContent = text.measurements[measurement];
         row.append(label);
-        this.#appendReading(row, entityId, measurement, text.unavailable);
+        this.#appendReading(
+          row,
+          entityId,
+          measurement === "deviation" ? "energy" : measurement,
+          text.unavailable,
+        );
       }
-      if (groupEntities.energy) {
+      if (groupEntities.energy || groupEntities.deviation) {
         const note = document.createElement("p");
         note.className = "energy-note";
-        note.textContent = text.energyNote;
+        note.textContent = [
+          groupEntities.energy && text.energyNote,
+          groupEntities.deviation && text.deviationNote,
+        ].filter(Boolean).join(" ");
         this.#main.append(note);
       }
     }
