@@ -4,7 +4,7 @@ import logging
 from asyncio import Task
 from collections.abc import Callable, Collection
 from functools import partial
-from math import fsum
+from math import fsum, isfinite
 from typing import Any
 
 from homeassistant.components.recorder import get_instance, is_entity_recorded
@@ -15,7 +15,12 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN, EntityCategory
+from homeassistant.const import (
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+    UnitOfEnergy,
+)
 from homeassistant.core import (
     CoreState,
     Event,
@@ -44,12 +49,14 @@ from . import (
     ElectricGroupsEntry,
     GroupStorage,
     availability_signal,
+    energy_deviation_signal,
     group_device_info,
     source_status_signal,
 )
 from .const import (
     CONF_IMPORT_HISTORY,
     CONF_SOURCES,
+    DEVIATION,
     DOMAIN,
     GROUP_DIFFERENCE,
     ISSUE_PENDING_ENERGY_REPORTS,
@@ -95,7 +102,52 @@ async def async_setup_entry(
             GroupSourceStatusSensor(group, device_info, kind, entry.runtime_data)
             for kind in MEASUREMENTS
         )
+        entities.append(
+            GroupEnergyDeviationSensor(group, device_info, entry.runtime_data)
+        )
         async_add_entities(entities, config_subentry_id=group.subentry_id)
+
+
+class GroupEnergyDeviationSensor(SensorEntity):
+    """Offer an opt-in comparison between group energy and current meter readings."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_has_entity_name = True
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_should_poll = False
+    _attr_suggested_display_precision = 3
+    _attr_translation_key = DEVIATION
+
+    def __init__(
+        self, group: ConfigSubentry, device_info: DeviceInfo, storage: GroupStorage
+    ) -> None:
+        """Bind the diagnostic to the group's live deviation."""
+        self._attr_device_info = device_info
+        self._attr_unique_id = f"{group.subentry_id}_{DEVIATION}"
+        self._group_id = group.subentry_id
+        self._storage = storage
+
+    async def async_added_to_hass(self) -> None:
+        """Publish updates even when the group's own energy value stays the same."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                energy_deviation_signal(self._group_id),
+                self.async_write_ha_state,
+            )
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the most recent comparable deviation in kWh."""
+        return self._storage.energy_deviations.get(self._group_id)
+
+    @property
+    def available(self) -> bool:
+        """Require a group value and valid readings from every energy source."""
+        return self.native_value is not None
 
 
 class GroupSourceStatusSensor(SensorEntity):
@@ -357,8 +409,11 @@ class GroupEnergySensor(GroupSensor):
             self._accumulator.restore(stored, self._weights)
 
     async def async_added_to_hass(self) -> None:
-        """Track outages and schedule a check of the group's Recorder history."""
+        """Track outages, schedule history work, and register diagnostic cleanup."""
         await super().async_added_to_hass()
+        self.async_on_remove(
+            partial(self._storage.async_set_energy_deviation, self._group_id, None)
+        )
         self._storage.energy_recovery_callbacks[self._group_id] = (
             self._async_resume_energy
         )
@@ -716,6 +771,7 @@ class GroupEnergySensor(GroupSensor):
         value after reconnecting cannot be mistaken for a meter reset.
         Repair can accept current readings when every energy source is available.
         Publish diagnostics even while live energy is blocked by a history import.
+        Update the deviation independently of the group's publish cadence.
         """
         readings: dict[str, tuple[Reading, bool]] = {}
         confirmed_ref = None
@@ -781,6 +837,9 @@ class GroupEnergySensor(GroupSensor):
 
         self._attr_available = bool(self._weights) and can_publish and value is not None
         self._attr_native_value = value if self._attr_available else None
+        self._storage.async_set_energy_deviation(
+            self._group_id, self._energy_deviation(readings)
+        )
         self._async_update_source_status(
             readings.keys(),
             pending=self._accumulator.pending_reports,
@@ -791,6 +850,22 @@ class GroupEnergySensor(GroupSensor):
             ),
         )
         self._async_update_repair(self.hass)
+
+    def _energy_deviation(
+        self, readings: dict[str, tuple[Reading, bool]]
+    ) -> float | None:
+        """Return published energy minus all weighted live readings, when comparable."""
+        value = self._attr_native_value
+        if value is None or len(readings) != len(self._weights):
+            return None
+        try:
+            deviation = value - fsum(
+                self._weights[ref] * reading.value
+                for ref, (reading, _) in readings.items()
+            )
+        except OverflowError:
+            return None
+        return deviation if isfinite(deviation) else None
 
 
 class GroupPowerSensor(GroupSensor):

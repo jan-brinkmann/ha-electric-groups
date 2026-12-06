@@ -126,6 +126,9 @@
       "power": {
         "name": "Leistung"
       },
+      "deviation": {
+        "name": "Abweichung"
+      },
       "energy_source_status": {
         "name": "Status der Energiequellen",
         "state": {

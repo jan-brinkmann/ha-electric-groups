@@ -17,6 +17,7 @@ from .const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
     CONF_SOURCES,
+    DEVIATION,
     DOMAIN,
     ENTITY_FIELDS,
     GROUP_DIFFERENCE,
@@ -163,7 +164,7 @@ def _async_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> dict[str, Any]:
-    """Return the members overview with ratios for converting live readings."""
+    """Return members, group readings, and the deviation if it is enabled."""
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
     base_id = group.data.get(CONF_BASE_DEVICE)
@@ -188,13 +189,14 @@ def _async_members(
         "unit_conversions": _UNIT_CONVERSIONS,
         "group_entities": {
             kind: entity_id
-            for kind in MEASUREMENTS
+            for kind in (*MEASUREMENTS, DEVIATION)
             if (
                 entity_id := entities.async_get_entity_id(
                     "sensor", DOMAIN, f"{group.subentry_id}_{kind}"
                 )
             )
             is not None
+            and (kind != DEVIATION or not entities.entities[entity_id].disabled)
         },
         "base": _device_details(base) if base is not None else None,
         "members": sorted(

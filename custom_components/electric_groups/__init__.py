@@ -20,6 +20,7 @@ from homeassistant.setup import async_when_setup
 
 from .const import (
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
+    DEVIATION,
     DOMAIN,
     GROUP_DIFFERENCE,
     MEMBERS_PANEL_PATH,
@@ -49,6 +50,7 @@ class GroupStorage:
     source_statuses: dict[tuple[str, SensorDeviceClass], SourceStatus] = field(
         default_factory=dict
     )
+    energy_deviations: dict[str, float] = field(default_factory=dict)
 
     @callback
     def async_update(self, group_id: str, state: EnergyState) -> None:
@@ -86,6 +88,17 @@ class GroupStorage:
             self.source_statuses[key] = status
         async_dispatcher_send(self.store.hass, source_status_signal(group_id, kind))
 
+    @callback
+    def async_set_energy_deviation(self, group_id: str, value: float | None) -> None:
+        """Publish the deviation or clear it when a comparison is unavailable."""
+        if self.energy_deviations.get(group_id) == value:
+            return
+        if value is None:
+            del self.energy_deviations[group_id]
+        else:
+            self.energy_deviations[group_id] = value
+        async_dispatcher_send(self.store.hass, energy_deviation_signal(group_id))
+
 
 type ElectricGroupsEntry = ConfigEntry[GroupStorage]
 
@@ -93,6 +106,11 @@ type ElectricGroupsEntry = ConfigEntry[GroupStorage]
 def availability_signal(group_id: str) -> str:
     """Return the signal sent when the group's availability setting changes."""
     return f"{DOMAIN}_source_availability_{group_id}"
+
+
+def energy_deviation_signal(group_id: str) -> str:
+    """Return the signal sent when the group's energy deviation changes."""
+    return f"{DOMAIN}_{DEVIATION}_{group_id}"
 
 
 def group_device_info(group: ConfigSubentry) -> DeviceInfo:
