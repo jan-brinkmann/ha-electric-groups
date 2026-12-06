@@ -85,7 +85,7 @@ Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, spe
 
 Der **Leistungssensor** zeigt die aktuelle Leistung in W. Der **Energiesensor** berechnet den Verbrauch in kWh aus den Änderungen der Zählerstände. Ohne Historienimport beginnt der Gruppenverbrauch bei 0 kWh.
 
-Bei einer Differenzgruppe aktualisiert sich der Energieverbrauch im Normalbetrieb, sobald der Energiesensor des Basisgeräts einen Zählerstand meldet.
+Bei einer Differenzgruppe veröffentlicht der Energiesensor im Normalbetrieb einen aktualisierten Gruppenwert, sobald der Basiszähler einen Zählerstand meldet. Weil die Zähler zu unterschiedlichen Zeitpunkten melden, kann der Gruppenwert vorübergehend sinken. Das passiert etwa, wenn die abzuziehenden Zähler ihren Verbrauch früher melden und ihre Zählerstände seit der letzten Veröffentlichung insgesamt stärker gestiegen sind als der Zählerstand der Basis.
 
 Die Abweichung kann sich aus unterschiedlichen Startzählerständen oder aus neueren Meldungen der Mitglieder vor der nächsten Meldung des Basisgeräts ergeben.
 

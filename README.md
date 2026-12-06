@@ -85,7 +85,7 @@ If a device you selected as a member gains compatible sensors, save the group ag
 
 The **power sensor** shows current power in W. The **energy sensor** calculates consumption in kWh from changes in meter readings. Without a history import, the group starts at 0 kWh.
 
-A difference group's energy sensor normally updates when the base device's energy sensor reports a meter reading.
+A difference group's energy sensor normally publishes an updated group value when the base meter reports a reading. The group value can temporarily decrease because the meters report at different times. This can happen when the member meters report their consumption sooner and their combined increase since the last published value exceeds the increase reported by the base meter.
 
 Different starting meter readings can produce a deviation. A deviation can also change when a member reports before the base device does.
 
