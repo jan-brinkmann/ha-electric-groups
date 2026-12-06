@@ -31,6 +31,17 @@ if TYPE_CHECKING:
 
 _MODULE_URL = "/electric_groups_static/members.js"
 _PANEL_COMPONENT = "electric-groups-members-panel"
+_UNIT_CONVERSIONS = {
+    kind: {
+        "unit": target_unit,
+        "ratios": {
+            unit: converter.get_unit_ratio(unit, target_unit)
+            for unit in converter.VALID_UNITS
+            if unit is not None
+        },
+    }
+    for kind, (converter, target_unit) in MEASUREMENTS.items()
+}
 
 type SensorRole = Literal["base", "add", "subtract", "inactive"]
 
@@ -152,7 +163,7 @@ def _async_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> dict[str, Any]:
-    """Return linkable devices, their configured sensors, and any source issues."""
+    """Return the members overview with ratios for converting live readings."""
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
     base_id = group.data.get(CONF_BASE_DEVICE)
@@ -174,6 +185,17 @@ def _async_members(
     ]
     return {
         "group": _device_details(device),
+        "unit_conversions": _UNIT_CONVERSIONS,
+        "group_entities": {
+            kind: entity_id
+            for kind in MEASUREMENTS
+            if (
+                entity_id := entities.async_get_entity_id(
+                    "sensor", DOMAIN, f"{group.subentry_id}_{kind}"
+                )
+            )
+            is not None
+        },
         "base": _device_details(base) if base is not None else None,
         "members": sorted(
             members, key=lambda member: (member["name"].casefold(), member["id"])

@@ -292,7 +292,7 @@ async def test_group_members_page(
     hass_ws_client: WebSocketGenerator,
     hass_read_only_access_token: str,
 ) -> None:
-    """Resolve member links, sensor roles and a migrated base via WebSocket."""
+    """Resolve group measurements, units, member links, roles, and a migrated base."""
     assert await async_setup_component(hass, "websocket_api", {})
     # The panel registers after Frontend starts, without needing its JS bundle here.
     hass.config.components.add("frontend")
@@ -344,8 +344,16 @@ async def test_group_members_page(
     await ws.send_json_auto_id(command)
     overview = (await ws.receive_json())["result"]
     sensors = overview.pop("sensors")
+    conversions = overview.pop("unit_conversions")
+    assert conversions["energy"]["unit"] == "kWh"
+    assert conversions["energy"]["ratios"]["Wh"] == 1000
+    assert conversions["energy"]["ratios"]["J"] == 3600000
+    assert conversions["power"]["unit"] == "W"
+    assert conversions["power"]["ratios"]["kW"] == 0.001
+    assert conversions["power"]["ratios"]["mW"] == 1000
     assert overview == {
         "group": {"id": group_device.id, "name": "Remaining"},
+        "group_entities": {"energy": "sensor.remaining_energy"},
         "base": {"id": base, "name": "Main meter"},
         "members": [
             {"id": individual, "name": "Computer"},
@@ -428,7 +436,7 @@ async def test_group_members_live_source_issues(
     hass_ws_client: WebSocketGenerator,
     hass_read_only_access_token: str,
 ) -> None:
-    """Stream source issues to the panel and stop updates after unsubscribing."""
+    """Expose both group measurements and stream source issues until unsubscribed."""
     assert await async_setup_component(hass, "websocket_api", {})
     hass.config.components.add("frontend")
     entry = await create_integration(hass)
@@ -457,6 +465,10 @@ async def test_group_members_live_source_issues(
         """Return the sensors from the next update for this subscription."""
         message = await ws.receive_json()
         assert message["type"] == "event" and message["id"] == subscription
+        assert message["event"]["group_entities"] == {
+            "energy": "sensor.total_energy",
+            "power": "sensor.total_power",
+        }
         return {source["entity_id"]: source for source in message["event"]["sensors"]}
 
     initial = await read_sources()

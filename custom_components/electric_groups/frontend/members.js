@@ -1,10 +1,29 @@
+const plainNumber = new Intl.NumberFormat("en-US", {
+  useGrouping: false,
+  maximumSignificantDigits: 15,
+});
+
+const roundedEnergyNumber = new Intl.NumberFormat("en-US", {
+  useGrouping: false,
+  maximumFractionDigits: 3,
+  roundingMode: "halfExpand",
+});
+
 const messages = {
   en: {
     back: "Back to group device",
+    groupValues: "Group readings",
     base: "Base device",
     members: "Group members",
     sensors: "Sensors without a device",
     inactiveSensors: "Selected sensors excluded from the calculation",
+    entity: "Entity",
+    measurement: "Measurement",
+    reading: "Current reading",
+    calculation: "Calculation",
+    unavailable: "Unavailable",
+    limitEnergyDecimals: "Limit kWh to three decimal places",
+    energyNote: "Group energy is calculated from changes in the meter readings.",
     measurements: { energy: "Energy", power: "Power" },
     roles: {
       base: "Base reading",
@@ -21,10 +40,18 @@ const messages = {
   },
   de: {
     back: "Zurück zum Gruppengerät",
+    groupValues: "Gruppenwerte",
     base: "Basisgerät",
     members: "Gruppenmitglieder",
     sensors: "Sensoren ohne Gerät",
     inactiveSensors: "Ausgewählte Sensoren ohne Beitrag zur Berechnung",
+    entity: "Entität",
+    measurement: "Messgröße",
+    reading: "Aktueller Wert",
+    calculation: "Berechnung",
+    unavailable: "Nicht verfügbar",
+    limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
+    energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
     measurements: { energy: "Energie", power: "Leistung" },
     roles: {
       base: "Basiswert",
@@ -44,13 +71,16 @@ const messages = {
   },
 };
 
-/** Display a read-only list of the devices and sensors configured for a group. */
+/** Display the group's configured devices, sensors, and live readings in tables. */
 class ElectricGroupsMembersPanel extends HTMLElement {
   #main;
   #hass;
   #groupId;
   #request;
   #unsubscribe;
+  #readings = [];
+  #unitConversions;
+  #limitEnergyDecimals;
 
   /** Create the panel content and its theme-aware styles. */
   constructor() {
@@ -59,29 +89,67 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     root.innerHTML = `
       <style>
         :host { display: block; color: var(--primary-text-color); }
-        main { max-width: 44rem; margin: auto; padding: 1.25rem 1rem 2rem; }
+        main { max-width: 58rem; margin: auto; padding: 1.25rem 1rem 2rem; }
         h1 { font-size: 1.6rem; overflow-wrap: anywhere; }
         h2 { font-size: 1.15rem; margin: 1.25rem 0 .5rem; }
-        ul { list-style: none; margin: 0; padding: 0; }
-        main > ul {
+        .table-container {
           background: var(--ha-card-background, var(--card-background-color, transparent));
           border: 1px solid var(--ha-card-border-color, var(--divider-color, transparent));
           border-radius: var(--ha-card-border-radius, 12px);
+          overflow-x: auto;
         }
-        main > ul > li + li { border-top: 1px solid var(--divider-color, transparent); }
-        main > ul > li { padding: .75rem 1rem; overflow-wrap: anywhere; }
-        .device > a { font-weight: 600; }
-        .device > ul { margin-block-start: .5rem; padding-inline-start: .75rem; }
-        .device > ul > li + li { margin-block-start: .4rem; }
-        .sensor {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: baseline;
-          gap: .15rem .6rem;
+        table { width: 100%; border-collapse: collapse; }
+        th, td {
+          padding: .6rem .75rem;
+          text-align: start;
+          vertical-align: top;
+          overflow-wrap: anywhere;
         }
-        .sensor-meta, .sensor-issue { font-size: .875rem; }
-        .sensor-meta { color: var(--secondary-text-color); }
-        .sensor-issue { font-weight: 600; }
+        tbody tr { border-top: 1px solid var(--divider-color, transparent); }
+        th[scope="row"] { font-weight: 400; }
+        .reading { text-align: end; font-variant-numeric: tabular-nums; }
+        td.reading { white-space: nowrap; }
+        .sensor-issue, .energy-note { color: var(--secondary-text-color); font-size: .875rem; }
+        .sensor-issue { display: block; margin-block-start: .15rem; }
+        .precision-switch {
+          display: inline-flex;
+          align-items: center;
+          gap: .6rem;
+          min-height: 2.5rem;
+          color: inherit;
+          text-decoration: none;
+        }
+        .switch-track {
+          display: inline-grid;
+          place-items: center start;
+          flex: none;
+          box-sizing: border-box;
+          inline-size: 2.25rem;
+          block-size: 1.25rem;
+          padding: .15rem;
+          border: 1px solid var(--secondary-text-color);
+          border-radius: 1rem;
+          color: var(--secondary-text-color);
+        }
+        .switch-track::before {
+          content: "";
+          inline-size: .8rem;
+          block-size: .8rem;
+          border-radius: 50%;
+          background: currentColor;
+        }
+        .precision-switch[aria-checked="true"] .switch-track {
+          background: var(--primary-color);
+          border-color: var(--primary-color);
+          color: var(--text-primary-color, white);
+        }
+        .precision-switch[aria-checked="true"] .switch-track::before { justify-self: end; }
+        @media (forced-colors: active) {
+          .switch-track::before { background: ButtonText; forced-color-adjust: none; }
+        }
+        @media (max-width: 600px) {
+          th, td { padding-inline: .5rem; }
+        }
         a, button { color: var(--link-text-color, var(--primary-color)); }
         button {
           background: none;
@@ -108,9 +176,15 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#resetRequest();
   }
 
-  /** Receive Home Assistant's locale and authenticated WebSocket connection. */
+  /** Refresh readings in place when Home Assistant delivers updated entity states. */
   set hass(hass) {
+    const previous = this.#hass;
     this.#hass = hass;
+    if (previous?.states !== hass.states || previous?.locale !== hass.locale) {
+      this.#updateReadings(
+        previous?.locale === hass.locale ? previous?.states : undefined,
+      );
+    }
     this.#load();
   }
 
@@ -177,6 +251,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
   /** Announce the current status and offer a retry when a button label is provided. */
   #showStatus(text, retryLabel) {
+    this.#readings = [];
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     status.textContent = text;
@@ -193,8 +268,18 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render each sensor under its device or in a section for standalone sources. */
-  #showMembers({ group, base, members, sensors }, text) {
+  /** Render the group readings and source tables, preserving device groupings. */
+  #showMembers(
+    {
+      group,
+      group_entities: groupEntities,
+      unit_conversions: unitConversions,
+      base,
+      members,
+      sensors,
+    },
+    text,
+  ) {
     const back = document.createElement("button");
     back.type = "button";
     back.textContent = text.back;
@@ -202,6 +287,30 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const heading = document.createElement("h1");
     heading.textContent = group.name;
     this.#main.replaceChildren(back, heading);
+    this.#readings = [];
+    this.#unitConversions = unitConversions;
+    this.#appendPrecisionSwitch(text);
+
+    if (groupEntities && Object.keys(groupEntities).length) {
+      const table = this.#appendTable(
+        text.groupValues, [text.measurement, text.reading], 1,
+      );
+      const body = table.createTBody();
+      for (const [measurement, entityId] of Object.entries(groupEntities)) {
+        const row = body.insertRow();
+        const label = document.createElement("th");
+        label.scope = "row";
+        label.textContent = text.measurements[measurement];
+        row.append(label);
+        this.#appendReading(row, entityId, measurement, text.unavailable);
+      }
+      if (groupEntities.energy) {
+        const note = document.createElement("p");
+        note.className = "energy-note";
+        note.textContent = text.energyNote;
+        this.#main.append(note);
+      }
+    }
 
     const byDevice = new Map(members.map(({ id }) => [id, []]));
     if (base) byDevice.set(base.id, []);
@@ -211,69 +320,104 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
 
     if (base) {
-      this.#appendList(text.base, [
-        this.#deviceDetails(base, byDevice.get(base.id), text),
-      ]);
-    }
-    this.#appendList(
-      text.members,
-      members.map((device) =>
-        this.#deviceDetails(device, byDevice.get(device.id), text)
-      ),
-      standalone.length ? undefined : text.empty,
-    );
-    this.#appendList(
-      text.sensors,
-      standalone
-        .filter(({ role }) => role !== "inactive")
-        .map((sensor) => this.#sensorDetails(sensor, text)),
-    );
-    this.#appendList(
-      text.inactiveSensors,
-      standalone
-        .filter(({ role }) => role === "inactive")
-        .map((sensor) => this.#sensorDetails(sensor, text)),
-    );
-  }
-
-  /** Append a titled section containing device links or sensor details. */
-  #appendList(title, items, emptyText) {
-    if (!items.length && !emptyText) return;
-
-    const heading = document.createElement("h2");
-    heading.textContent = title;
-    if (!items.length) {
-      const empty = document.createElement("p");
-      empty.textContent = emptyText;
-      this.#main.append(heading, empty);
-      return;
-    }
-
-    this.#main.append(heading, this.#list(items));
-  }
-
-  /** Wrap the supplied rows in a semantic list. */
-  #list(items) {
-    const list = document.createElement("ul");
-    for (const item of items) {
-      const row = document.createElement("li");
-      row.append(item);
-      list.append(row);
-    }
-    return list;
-  }
-
-  /** Render a device link and indent its configured sensors beneath it. */
-  #deviceDetails(device, sensors, text) {
-    const details = document.createElement("div");
-    details.className = "device";
-    details.append(this.#deviceLink(device));
-    if (sensors.length) {
-      details.append(
-        this.#list(sensors.map((sensor) => this.#sensorDetails(sensor, text))),
+      this.#appendSources(
+        text.base, [{ device: base, sensors: byDevice.get(base.id) }], text,
       );
     }
-    return details;
+    this.#appendSources(
+      text.members,
+      members.map((device) => ({ device, sensors: byDevice.get(device.id) })),
+      text,
+      standalone.length ? undefined : text.empty,
+    );
+    const active = standalone.filter(({ role }) => role !== "inactive");
+    const inactive = standalone.filter(({ role }) => role === "inactive");
+    if (active.length) this.#appendSources(text.sensors, [{ sensors: active }], text);
+    if (inactive.length) {
+      this.#appendSources(text.inactiveSensors, [{ sensors: inactive }], text);
+    }
+    this.#updateReadings();
+  }
+
+  /** Add the energy precision switch and remember the choice in this browser. */
+  #appendPrecisionSwitch(text) {
+    const userId = this.#hass.user?.id ?? "default";
+    const storageKey = `electric_groups.members.limit_energy_decimals.${userId}`;
+    if (this.#limitEnergyDecimals === undefined) {
+      try {
+        this.#limitEnergyDecimals = localStorage.getItem(storageKey) !== "false";
+      } catch {
+        this.#limitEnergyDecimals = true;
+      }
+    }
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "precision-switch";
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(this.#limitEnergyDecimals));
+    const track = document.createElement("span");
+    track.className = "switch-track";
+    toggle.append(track, text.limitEnergyDecimals);
+    toggle.addEventListener("click", () => {
+      this.#limitEnergyDecimals = !this.#limitEnergyDecimals;
+      const checked = String(this.#limitEnergyDecimals);
+      toggle.setAttribute("aria-checked", checked);
+      try {
+        localStorage.setItem(storageKey, checked);
+      } catch {
+        // The current panel keeps the selection when storage is unavailable.
+      }
+      this.#updateReadings();
+    });
+    this.#main.append(toggle);
+  }
+
+  /** Append a scrollable table and return it for the caller to populate. */
+  #appendTable(title, columns, readingColumn) {
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    const container = document.createElement("div");
+    container.className = "table-container";
+    const table = document.createElement("table");
+    table.setAttribute("aria-label", title);
+    const headers = table.createTHead().insertRow();
+    columns.forEach((column, index) => {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = column;
+      if (index === readingColumn) cell.className = "reading";
+      headers.append(cell);
+    });
+    container.append(table);
+    this.#main.append(heading, container);
+    return table;
+  }
+
+  /** Append a source table with a row group for each device or standalone section. */
+  #appendSources(title, sections, text, emptyText) {
+    if (!sections.length && !emptyText) return;
+
+    const columns = [text.entity, text.measurement, text.reading, text.calculation];
+    const table = this.#appendTable(title, columns, 2);
+    if (!sections.length) {
+      const cell = table.createTBody().insertRow().insertCell();
+      cell.colSpan = columns.length;
+      cell.textContent = emptyText;
+    }
+    for (const { device, sensors } of sections) {
+      const body = table.createTBody();
+      if (device) {
+        const label = document.createElement("th");
+        label.scope = "rowgroup";
+        label.colSpan = columns.length;
+        label.append(this.#deviceLink(device));
+        body.insertRow().append(label);
+      }
+      for (const sensor of sensors) {
+        this.#appendSensor(body.insertRow(), sensor, text);
+      }
+    }
   }
 
   /** Build an internal link to a device's standard Home Assistant page. */
@@ -284,8 +428,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return link;
   }
 
-  /** Show the sensor's measurement, role and issue with a link to more-info. */
-  #sensorDetails(
+  /** Populate one sensor row with its link, reading, calculation role, and issue. */
+  #appendSensor(
+    row,
     { entity_id: entityId, name, registered, measurement, role, issue },
     text,
   ) {
@@ -307,19 +452,57 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       });
     }
 
-    const meta = document.createElement("span");
-    meta.className = "sensor-meta";
-    meta.textContent = `${text.measurements[measurement]} · ${text.roles[role]}`;
-    const details = document.createElement("div");
-    details.className = "sensor";
-    details.append(label, meta);
+    const entity = document.createElement("th");
+    entity.scope = "row";
+    entity.append(label);
+    row.append(entity);
+    row.insertCell().textContent = text.measurements[measurement];
+    this.#appendReading(
+      row, entityId, measurement, issue === "missing" ? "—" : text.unavailable,
+    );
+    const calculation = row.insertCell();
+    calculation.textContent = text.roles[role];
     if (issue) {
       const issueLabel = document.createElement("span");
       issueLabel.className = "sensor-issue";
       issueLabel.textContent = text.issues[issue];
-      details.append(issueLabel);
+      calculation.append(issueLabel);
     }
-    return details;
+  }
+
+  /** Register a live reading cell with the conversion for its measurement. */
+  #appendReading(row, entityId, measurement, unavailable) {
+    const cell = row.insertCell();
+    cell.className = "reading";
+    const conversion = this.#unitConversions?.[measurement];
+    this.#readings.push({ cell, entityId, conversion, unavailable });
+  }
+
+  /** Format converted readings with the selected kWh precision and current locale. */
+  #updateReadings(previousStates) {
+    for (const { cell, entityId, conversion, unavailable } of this.#readings) {
+      const state = this.#hass.states[entityId];
+      if (previousStates && previousStates[entityId] === state) continue;
+
+      const ratio = conversion?.ratios[state?.attributes.unit_of_measurement];
+      const value = state?.state.trim() && Number(state.state) / ratio;
+      if (!Number.isFinite(value)) {
+        cell.textContent = unavailable;
+        continue;
+      }
+
+      let displayValue = plainNumber.format(value);
+      if (conversion.unit === "kWh" && this.#limitEnergyDecimals) {
+        displayValue = roundedEnergyNumber.format(displayValue);
+        if (displayValue === "-0") displayValue = "0";
+      }
+      cell.textContent = this.#hass.formatEntityState({
+        // The converted reading has its own unit and precision.
+        entity_id: "",
+        state: displayValue,
+        attributes: { unit_of_measurement: conversion.unit },
+      });
+    }
   }
 }
 
