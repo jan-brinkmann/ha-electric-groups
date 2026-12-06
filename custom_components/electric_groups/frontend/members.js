@@ -19,9 +19,10 @@ const messages = {
     inactiveSensors: "Selected sensors excluded from the calculation",
     entity: "Entity",
     measurement: "Measurement",
-    reading: "Current reading",
+    reading: "Reading",
     calculation: "Calculation",
     unavailable: "Unavailable",
+    autoRefresh: "Update automatically",
     limitEnergyDecimals: "Limit kWh to three decimal places",
     energyNote: "Group energy is calculated from changes in the meter readings.",
     measurements: { energy: "Energy", power: "Power" },
@@ -47,9 +48,10 @@ const messages = {
     inactiveSensors: "Ausgewählte Sensoren ohne Beitrag zur Berechnung",
     entity: "Entität",
     measurement: "Messgröße",
-    reading: "Aktueller Wert",
+    reading: "Messwert",
     calculation: "Berechnung",
     unavailable: "Nicht verfügbar",
+    autoRefresh: "Automatisch aktualisieren",
     limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
     measurements: { energy: "Energie", power: "Leistung" },
@@ -80,6 +82,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #unsubscribe;
   #readings = [];
   #unitConversions;
+  #autoRefresh;
   #limitEnergyDecimals;
 
   /** Create the panel content and its theme-aware styles. */
@@ -111,7 +114,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         td.reading { white-space: nowrap; }
         .sensor-issue, .energy-note { color: var(--secondary-text-color); font-size: .875rem; }
         .sensor-issue { display: block; margin-block-start: .15rem; }
-        .precision-switch {
+        .reading-switches { display: flex; flex-wrap: wrap; column-gap: 1.5rem; }
+        .reading-switch {
           display: inline-flex;
           align-items: center;
           gap: .6rem;
@@ -138,12 +142,12 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           border-radius: 50%;
           background: currentColor;
         }
-        .precision-switch[aria-checked="true"] .switch-track {
+        .reading-switch[aria-checked="true"] .switch-track {
           background: var(--primary-color);
           border-color: var(--primary-color);
           color: var(--text-primary-color, white);
         }
-        .precision-switch[aria-checked="true"] .switch-track::before { justify-self: end; }
+        .reading-switch[aria-checked="true"] .switch-track::before { justify-self: end; }
         @media (forced-colors: active) {
           .switch-track::before { background: ButtonText; forced-color-adjust: none; }
         }
@@ -176,13 +180,15 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#resetRequest();
   }
 
-  /** Refresh readings in place when Home Assistant delivers updated entity states. */
+  /** Apply new entity states while live updates are enabled and reformat on locale changes. */
   set hass(hass) {
     const previous = this.#hass;
     this.#hass = hass;
-    if (previous?.states !== hass.states || previous?.locale !== hass.locale) {
+    const localeChanged = previous?.locale !== hass.locale;
+    if (localeChanged || (this.#autoRefresh && previous?.states !== hass.states)) {
       this.#updateReadings(
-        previous?.locale === hass.locale ? previous?.states : undefined,
+        this.#autoRefresh ? hass.states : undefined,
+        localeChanged ? undefined : previous?.states,
       );
     }
     this.#load();
@@ -206,7 +212,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     unsubscribe?.().catch(() => {});
   }
 
-  /** Subscribe to overview updates and ignore events for superseded routes. */
+  /** Subscribe to the current group's overview and retain its latest server snapshot. */
   async #load() {
     if (!this.isConnected || !this.#hass || this.#groupId === undefined || this.#request) {
       return;
@@ -214,7 +220,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
     const language = this.#hass.locale.language.split("-")[0];
     const text = messages[language] ?? messages.en;
-    const request = {};
+    const request = { text };
     this.#request = request;
     if (this.#groupId === null) {
       this.#showStatus(text.notFound);
@@ -226,10 +232,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       const unsubscribe = await this.#hass.connection.subscribeMessage(
         (group) => {
           if (this.#request !== request) return;
-          if (group) {
-            this.#showMembers(group, text);
-          } else {
-            this.#showStatus(text.notFound);
+          request.group = group;
+          if (request.displayedGroup === undefined || this.#autoRefresh) {
+            this.#showOverview(request);
           }
         },
         { type: "electric_groups/members", group_id: this.#groupId, subscribe: true },
@@ -246,6 +251,17 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       } else {
         this.#showStatus(text.error, text.retry);
       }
+    }
+  }
+
+  /** Show the latest overview or report that the group is no longer available. */
+  #showOverview(request) {
+    const { group, text } = request;
+    request.displayedGroup = group;
+    if (group) {
+      this.#showMembers(group, text);
+    } else {
+      this.#showStatus(text.notFound);
     }
   }
 
@@ -280,6 +296,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     },
     text,
   ) {
+    const focusedSwitch = this.shadowRoot.activeElement?.name;
     const back = document.createElement("button");
     back.type = "button";
     back.textContent = text.back;
@@ -289,7 +306,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#main.replaceChildren(back, heading);
     this.#readings = [];
     this.#unitConversions = unitConversions;
-    this.#appendPrecisionSwitch(text);
+    this.#appendReadingSwitches(text);
 
     if (groupEntities && Object.keys(groupEntities).length) {
       const table = this.#appendTable(
@@ -336,41 +353,76 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     if (inactive.length) {
       this.#appendSources(text.inactiveSensors, [{ sensors: inactive }], text);
     }
-    this.#updateReadings();
+    this.#updateReadings(this.#hass.states);
+    if (focusedSwitch) {
+      this.#main.querySelector(`.reading-switch[name="${focusedSwitch}"]`)?.focus();
+    }
   }
 
-  /** Add the energy precision switch and remember the choice in this browser. */
-  #appendPrecisionSwitch(text) {
+  /** Add the live update and precision controls above the reading tables. */
+  #appendReadingSwitches(text) {
+    const switches = document.createElement("div");
+    switches.className = "reading-switches";
+    this.#autoRefresh = this.#appendSwitch(
+      switches, text.autoRefresh, "auto_refresh", this.#autoRefresh,
+      (checked) => {
+        this.#autoRefresh = checked;
+        if (checked) this.#resumeUpdates();
+      },
+    );
+    this.#limitEnergyDecimals = this.#appendSwitch(
+      switches, text.limitEnergyDecimals, "limit_energy_decimals", this.#limitEnergyDecimals,
+      (checked) => {
+        this.#limitEnergyDecimals = checked;
+        this.#updateReadings();
+      },
+    );
+    this.#main.append(switches);
+  }
+
+  /** Apply any overview and entity state changes received while updates were paused. */
+  #resumeUpdates() {
+    const request = this.#request;
+    if (request.group !== request.displayedGroup) {
+      this.#showOverview(request);
+    } else {
+      this.#updateReadings(this.#hass.states);
+    }
+  }
+
+  /** Append a switch, return its initial state, and persist changes for this browser user. */
+  #appendSwitch(container, label, setting, checked, onChange) {
     const userId = this.#hass.user?.id ?? "default";
-    const storageKey = `electric_groups.members.limit_energy_decimals.${userId}`;
-    if (this.#limitEnergyDecimals === undefined) {
+    const storageKey = `electric_groups.members.${setting}.${userId}`;
+    if (checked === undefined) {
       try {
-        this.#limitEnergyDecimals = localStorage.getItem(storageKey) !== "false";
+        checked = localStorage.getItem(storageKey) !== "false";
       } catch {
-        this.#limitEnergyDecimals = true;
+        checked = true;
       }
     }
 
     const toggle = document.createElement("button");
     toggle.type = "button";
-    toggle.className = "precision-switch";
+    toggle.className = "reading-switch";
+    toggle.name = setting;
     toggle.setAttribute("role", "switch");
-    toggle.setAttribute("aria-checked", String(this.#limitEnergyDecimals));
+    toggle.setAttribute("aria-checked", String(checked));
     const track = document.createElement("span");
     track.className = "switch-track";
-    toggle.append(track, text.limitEnergyDecimals);
+    toggle.append(track, label);
     toggle.addEventListener("click", () => {
-      this.#limitEnergyDecimals = !this.#limitEnergyDecimals;
-      const checked = String(this.#limitEnergyDecimals);
-      toggle.setAttribute("aria-checked", checked);
+      checked = !checked;
+      toggle.setAttribute("aria-checked", String(checked));
       try {
-        localStorage.setItem(storageKey, checked);
+        localStorage.setItem(storageKey, String(checked));
       } catch {
         // The current panel keeps the selection when storage is unavailable.
       }
-      this.#updateReadings();
+      onChange(checked);
     });
-    this.#main.append(toggle);
+    container.append(toggle);
+    return checked;
   }
 
   /** Append a scrollable table and return it for the caller to populate. */
@@ -478,11 +530,13 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#readings.push({ cell, entityId, conversion, unavailable });
   }
 
-  /** Format converted readings with the selected kWh precision and current locale. */
-  #updateReadings(previousStates) {
-    for (const { cell, entityId, conversion, unavailable } of this.#readings) {
-      const state = this.#hass.states[entityId];
+  /** Apply new readings or reformat the displayed snapshot if states are omitted. */
+  #updateReadings(states, previousStates) {
+    for (const reading of this.#readings) {
+      const { cell, entityId, conversion, unavailable } = reading;
+      const state = states ? states[entityId] : reading.state;
       if (previousStates && previousStates[entityId] === state) continue;
+      reading.state = state;
 
       const ratio = conversion?.ratios[state?.attributes.unit_of_measurement];
       const value = state?.state.trim() && Number(state.state) / ratio;

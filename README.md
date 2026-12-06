@@ -69,9 +69,11 @@ When you save a group, it includes all enabled, compatible sensors from each sel
 
 A sum group sensor is unavailable if you select no entities for that measurement.
 
-The configuration link under **Device info** on the group device page opens the members overview. The tables show current group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation. The base device of a difference group and sensors without a device have separate tables. Readings and notices about missing values or pending meter reports update live. Select a device or sensor name to open its details in Home Assistant.
+The configuration link under **Device info** on the group device page opens the members overview. The tables show group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation and any notices about missing values or pending meter reports. The base device of a difference group and sensors without a device have separate tables. Select a device or sensor name to open its details in Home Assistant.
 
-The **Limit kWh to three decimal places** switch is on by default and rounds kWh readings in these tables as needed, with ties rounded away from zero. Your browser remembers the setting.
+The **Update automatically** switch is on by default. Turn it off to freeze the displayed readings and notices. Turn it back on to see the latest values immediately.
+
+The **Limit kWh to three decimal places** switch is on by default and rounds kWh readings in these tables as needed, with ties rounded away from zero. Your browser remembers both settings.
 
 ### Edit or remove a group
 

@@ -69,9 +69,11 @@ Wenn du ein Gerät als Mitglied auswählst, übernimmt die Gruppe beim Speichern
 
 Bei einer Summengruppe bleibt der Gruppensensor für eine Messgröße ohne ausgewählte Entitäten nicht verfügbar.
 
-Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Die Tabellen zeigen die aktuellen Gruppen- und Sensorwerte einheitlich in kWh für Energie und in W für Leistung. Pro Sensor steht seine Rolle in der Berechnung. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät haben eigene Tabellen. Messwerte und Hinweise auf fehlende Werte oder ausstehende Zählerstandsmeldungen werden laufend aktualisiert. Über den Geräte- oder Sensornamen öffnest du die jeweilige Detailansicht in Home Assistant.
+Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Die Tabellen zeigen die Gruppen- und Sensorwerte einheitlich in kWh für Energie und in W für Leistung. Pro Sensor stehen dort seine Rolle in der Berechnung und bei Bedarf ein Hinweis auf fehlende Werte oder ausstehende Zählerstandsmeldungen. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät haben eigene Tabellen. Über den Geräte- oder Sensornamen öffnest du die jeweilige Detailansicht in Home Assistant.
 
-Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich deine Auswahl.
+Der Schalter **Automatisch aktualisieren** ist standardmäßig aktiv. Schalte ihn aus, um die angezeigten Messwerte und Hinweise festzuhalten. Beim Wiedereinschalten zeigt die Übersicht sofort den neuesten Stand.
+
+Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich beide Einstellungen.
 
 ### Gruppe bearbeiten oder entfernen
 
