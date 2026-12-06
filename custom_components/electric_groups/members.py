@@ -1,0 +1,288 @@
+"""Expose a group's configured members to its Home Assistant panel."""
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
+
+import probatio as prob
+from homeassistant.components import panel_custom, websocket_api
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.sensor import SensorDeviceClass
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+from .const import (
+    CONF_BASE_DEVICE,
+    CONF_DEVICES,
+    CONF_SOURCES,
+    DOMAIN,
+    ENTITY_FIELDS,
+    GROUP_DIFFERENCE,
+    MEASUREMENTS,
+    MEMBERS_PANEL_PATH,
+)
+from .source_status import source_status_signal
+from .sources import SourceWeights
+
+if TYPE_CHECKING:
+    from . import ElectricGroupsEntry
+
+_MODULE_URL = "/electric_groups_static/members.js"
+_PANEL_COMPONENT = "electric-groups-members-panel"
+_UNIT_CONVERSIONS = {
+    kind: {
+        "unit": target_unit,
+        "ratios": {
+            unit: converter.get_unit_ratio(unit, target_unit)
+            for unit in converter.VALID_UNITS
+            if unit is not None
+        },
+    }
+    for kind, (converter, target_unit) in MEASUREMENTS.items()
+}
+
+type SensorRole = Literal["base", "add", "subtract", "inactive"]
+
+
+class MemberSensor(TypedDict):
+    """Describe a configured sensor's device, calculation role, and current issue."""
+
+    entity_id: str
+    device_id: str | None
+    name: str | None
+    registered: bool
+    measurement: SensorDeviceClass
+    role: SensorRole
+    issue: Literal["missing", "pending"] | None
+
+
+async def async_register_members_panel(hass: HomeAssistant, _component: str) -> None:
+    """Serve the panel and register its admin-only route and WebSocket command."""
+    module = Path(__file__).with_name("frontend") / "members.js"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(_MODULE_URL, str(module), False)]
+    )
+    websocket_api.async_register_command(hass, _async_websocket_members)
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=MEMBERS_PANEL_PATH,
+        webcomponent_name=_PANEL_COMPONENT,
+        module_url=_MODULE_URL,
+        require_admin=True,
+    )
+
+
+def _device_details(device: dr.AnyDeviceEntry) -> dict[str, str]:
+    """Return the target ID and current display name for a device link."""
+    return {"id": device.id, "name": device.name_by_user or device.name or device.id}
+
+
+@callback
+def _async_base_device(
+    devices: dr.DeviceRegistry,
+    entities: er.EntityRegistry,
+    base_id: str | None,
+    energy_weights: SourceWeights,
+) -> dr.AnyDeviceEntry | None:
+    """Resolve a linkable base, following its energy sensor after a registry split."""
+    if base_id is None:
+        return None
+    base = devices.async_get(base_id, include_composite_devices=False)
+    if base is not None:
+        return base
+
+    for ref, weight in energy_weights.items():
+        if (
+            weight > 0
+            and (entry := entities.async_get(ref)) is not None
+            and entry.device_id is not None
+        ):
+            return devices.async_get(entry.device_id, include_composite_devices=False)
+    return None
+
+
+def _sensor_role(weight: int | None, is_difference: bool) -> SensorRole:
+    """Translate a configured weight into the sensor's role in the group."""
+    if weight is None:
+        return "inactive"
+    if not is_difference:
+        return "add"
+    return "base" if weight > 0 else "subtract"
+
+
+@callback
+def _async_member_sensors(
+    entities: er.EntityRegistry, entry: ElectricGroupsEntry, group: ConfigSubentry
+) -> list[MemberSensor]:
+    """Resolve saved selections and annotate them with live source diagnostics."""
+    sensors: list[MemberSensor] = []
+    storage = getattr(entry, "runtime_data", None)
+    statuses = storage.source_statuses if storage is not None else {}
+    is_difference = group.subentry_type == GROUP_DIFFERENCE
+    for field, kind in ENTITY_FIELDS.items():
+        status = statuses.get((group.subentry_id, kind))
+        missing = set(status.missing_sources) if status else set()
+        pending = set(status.pending_reports) if status else set()
+        weights = {
+            entity_id: weight
+            for ref, weight in group.data[CONF_SOURCES][kind].items()
+            if (entity_id := er.async_resolve_entity_id(entities, ref)) is not None
+        }
+        selected = {
+            entity_id
+            for ref in group.data.get(field, ())
+            if (entity_id := er.async_resolve_entity_id(entities, ref)) is not None
+        }
+        for entity_id in sorted(weights.keys() | selected):
+            entity = entities.async_get(entity_id)
+            issue: Literal["missing", "pending"] | None = None
+            if entity_id in missing:
+                issue = "missing"
+            elif entity_id in pending:
+                issue = "pending"
+            sensors.append(
+                MemberSensor(
+                    entity_id=entity_id,
+                    device_id=entity.device_id if entity else None,
+                    name=(entity.name or entity.original_name) if entity else None,
+                    registered=entity is not None,
+                    measurement=kind,
+                    role=_sensor_role(weights.get(entity_id), is_difference),
+                    issue=issue,
+                )
+            )
+    return sensors
+
+
+@callback
+def _async_members(
+    hass: HomeAssistant,
+    entry: ElectricGroupsEntry,
+    group: ConfigSubentry,
+    device: dr.DeviceEntry,
+) -> dict[str, Any]:
+    """Return the members overview with ratios for converting live readings."""
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    base_id = group.data.get(CONF_BASE_DEVICE)
+    base = _async_base_device(
+        devices, entities, base_id, group.data[CONF_SOURCES][SensorDeviceClass.ENERGY]
+    )
+    sensors = _async_member_sensors(entities, entry, group)
+    member_ids = set(group.data.get(CONF_DEVICES, ()))
+    member_ids.update(
+        sensor["device_id"] for sensor in sensors if sensor["device_id"] is not None
+    )
+    if base is not None:
+        member_ids.discard(base.id)
+    members = [
+        _device_details(member)
+        for device_id in member_ids - {device.id}
+        if (member := devices.async_get(device_id, include_composite_devices=False))
+        is not None
+    ]
+    return {
+        "group": _device_details(device),
+        "unit_conversions": _UNIT_CONVERSIONS,
+        "group_entities": {
+            kind: entity_id
+            for kind in MEASUREMENTS
+            if (
+                entity_id := entities.async_get_entity_id(
+                    "sensor", DOMAIN, f"{group.subentry_id}_{kind}"
+                )
+            )
+            is not None
+        },
+        "base": _device_details(base) if base is not None else None,
+        "members": sorted(
+            members, key=lambda member: (member["name"].casefold(), member["id"])
+        ),
+        "entities": sorted(
+            {
+                sensor["entity_id"]
+                for sensor in sensors
+                if sensor["device_id"] is None and sensor["role"] in ("add", "subtract")
+            }
+        ),
+        "inactive_entities": sorted(
+            {sensor["entity_id"] for sensor in sensors if sensor["role"] == "inactive"}
+        ),
+        "sensors": sensors,
+    }
+
+
+@callback
+def _async_subscribe_members(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg_id: int,
+    entry: ElectricGroupsEntry,
+    group: ConfigSubentry,
+    device: dr.DeviceEntry,
+) -> None:
+    """Send an initial snapshot and updates when the group's source status changes."""
+    group_id = group.subentry_id
+
+    @callback
+    def send_members() -> None:
+        """Publish the current overview or signal that the group was removed."""
+        current = entry.subentries.get(group_id)
+        connection.send_event(
+            msg_id, _async_members(hass, entry, current, device) if current else None
+        )
+
+    disconnect = [
+        async_dispatcher_connect(
+            hass, source_status_signal(group_id, kind), send_members
+        )
+        for kind in MEASUREMENTS
+    ]
+
+    @callback
+    def unsubscribe() -> None:
+        """Disconnect the status listeners for this WebSocket subscription."""
+        for cancel in disconnect:
+            cancel()
+
+    connection.subscriptions[msg_id] = unsubscribe
+    connection.send_result(msg_id)
+    send_members()
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        "type": f"{DOMAIN}/members",
+        prob.Required("group_id"): str,
+        prob.Optional("subscribe", default=False): bool,
+    }
+)
+@callback
+def _async_websocket_members(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Return the members overview once or subscribe to its source status updates."""
+    group_id = msg["group_id"]
+    devices = dr.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        group = entry.subentries.get(group_id)
+        if group is None:
+            continue
+        device = devices.async_get_device_by_identifier(
+            (DOMAIN, group_id), entry.entry_id
+        )
+        if device is not None:
+            if msg["subscribe"]:
+                _async_subscribe_members(
+                    hass, connection, msg["id"], entry, group, device
+                )
+            else:
+                connection.send_result(
+                    msg["id"], _async_members(hass, entry, group, device)
+                )
+            return
+        break
+    connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Group not found")

@@ -27,12 +27,11 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
-    CONF_ENERGY_ENTITIES,
     CONF_IMPORT_HISTORY,
-    CONF_POWER_ENTITIES,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
     CONF_SOURCES,
     DOMAIN,
+    ENTITY_FIELDS,
     GROUP_DIFFERENCE,
     GROUP_SUM,
     MEASUREMENTS,
@@ -40,10 +39,6 @@ from .const import (
 )
 from .sources import SourceWeights, device_sources, entity_reference, source_class
 
-ENTITY_FIELDS = {
-    CONF_ENERGY_ENTITIES: SensorDeviceClass.ENERGY,
-    CONF_POWER_ENTITIES: SensorDeviceClass.POWER,
-}
 SENSOR_FILTERS = [
     {"domain": "sensor", "device_class": device_class} for device_class in MEASUREMENTS
 ]
