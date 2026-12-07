@@ -322,7 +322,7 @@ async def test_group_members_page(
     hass_ws_client: WebSocketGenerator,
     hass_read_only_access_token: str,
 ) -> None:
-    """Expose the deviation after opt-in and resolve measurements and member roles."""
+    """Serve the panel assets and expose a difference group's member details."""
     assert await async_setup_component(hass, "websocket_api", {})
     # The panel registers after Frontend starts, without needing its JS bundle here.
     hass.config.components.add("frontend")
@@ -368,6 +368,9 @@ async def test_group_members_page(
     asset = await client.get(panel.config["_panel_custom"]["module_url"])
     assert asset.status == 200
     assert "electric-groups-members-panel" in await asset.text()
+    logo = await client.get("/electric_groups_static/group-symbols.png")
+    assert logo.status == 200 and logo.content_type == "image/png"
+    assert (await logo.read()).startswith(b"\x89PNG\r\n\x1a\n")
 
     ws = await hass_ws_client()
     command = {"type": f"{DOMAIN}/members", "group_id": group_id}
@@ -383,6 +386,7 @@ async def test_group_members_page(
     assert conversions["power"]["ratios"]["mW"] == 1000
     assert overview == {
         "group": {"id": group_device.id, "name": "Remaining"},
+        "group_type": GROUP_DIFFERENCE,
         "group_entities": {"energy": "sensor.remaining_energy"},
         "base": {"id": base, "name": "Main meter"},
         "members": [
@@ -474,7 +478,7 @@ async def test_group_members_live_source_issues(
     hass_ws_client: WebSocketGenerator,
     hass_read_only_access_token: str,
 ) -> None:
-    """Expose both group measurements and stream source issues until unsubscribed."""
+    """Expose the sum group's type, measurements, and live source issues."""
     assert await async_setup_component(hass, "websocket_api", {})
     hass.config.components.add("frontend")
     entry = await create_integration(hass)
@@ -503,6 +507,7 @@ async def test_group_members_live_source_issues(
         """Return the sensors from the next update for this subscription."""
         message = await ws.receive_json()
         assert message["type"] == "event" and message["id"] == subscription
+        assert message["event"]["group_type"] == GROUP_SUM
         assert message["event"]["group_entities"] == {
             "energy": "sensor.total_energy",
             "power": "sensor.total_power",

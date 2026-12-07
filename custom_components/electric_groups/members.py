@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from . import ElectricGroupsEntry
 
 _MODULE_URL = "/electric_groups_static/members.js"
+_GROUP_SYMBOLS_URL = "/electric_groups_static/group-symbols.png"
 _PANEL_COMPONENT = "electric-groups-members-panel"
 _UNIT_CONVERSIONS = {
     kind: {
@@ -60,10 +61,15 @@ class MemberSensor(TypedDict):
 
 
 async def async_register_members_panel(hass: HomeAssistant, _component: str) -> None:
-    """Serve the panel and register its admin-only route and WebSocket command."""
-    module = Path(__file__).with_name("frontend") / "members.js"
+    """Serve panel assets and register the admin-only route and WebSocket command."""
+    component = Path(__file__).parent
+    module = component / "frontend" / "members.js"
+    icon = component / "brand" / "icon@2x.png"
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(_MODULE_URL, str(module), False)]
+        [
+            StaticPathConfig(_MODULE_URL, str(module), False),
+            StaticPathConfig(_GROUP_SYMBOLS_URL, str(icon), False),
+        ]
     )
     websocket_api.async_register_command(hass, _async_websocket_members)
     await panel_custom.async_register_panel(
@@ -164,7 +170,7 @@ def _async_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> dict[str, Any]:
-    """Return members, group readings, and the deviation if it is enabled."""
+    """Return the group type, its members, and its enabled group readings."""
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
     base_id = group.data.get(CONF_BASE_DEVICE)
@@ -186,6 +192,7 @@ def _async_members(
     ]
     return {
         "group": _device_details(device),
+        "group_type": group.subentry_type,
         "unit_conversions": _UNIT_CONVERSIONS,
         "group_entities": {
             kind: entity_id
