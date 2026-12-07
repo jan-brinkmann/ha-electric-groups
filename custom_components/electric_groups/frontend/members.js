@@ -9,6 +9,12 @@ const roundedEnergyNumber = new Intl.NumberFormat("en-US", {
   roundingMode: "halfExpand",
 });
 
+const measurementIcons = {
+  energy: "mdi:lightning-bolt",
+  power: "mdi:flash",
+  deviation: "mdi:scale-balance",
+};
+
 const messages = {
   en: {
     back: "Back to group device",
@@ -95,15 +101,22 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       <style>
         :host { display: block; color: var(--primary-text-color); }
         main { max-width: 58rem; margin: auto; padding: 1.25rem 1rem 2rem; }
-        h1 { font-size: 1.6rem; overflow-wrap: anywhere; }
-        h2 { font-size: 1.15rem; margin: 1.25rem 0 .5rem; }
-        .table-container {
+        h1 {
+          font-size: var(--ha-font-size-3xl, 1.75rem);
+          font-weight: var(--ha-font-weight-medium, 500);
+          overflow-wrap: anywhere;
+        }
+        ha-card { display: block; margin-block-start: 1rem; overflow: hidden; }
+        ha-card:not(:defined) {
           background: var(--ha-card-background, var(--card-background-color, transparent));
           border: 1px solid var(--ha-card-border-color, var(--divider-color, transparent));
           border-radius: var(--ha-card-border-radius, 12px);
-          overflow-x: auto;
         }
-        table { width: 100%; border-collapse: collapse; }
+        ha-card:not(:defined) h2 { font-size: 1.15rem; margin: 1rem; }
+        .table-container { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+        .reading-column { width: 33%; }
+        .calculation-column { width: 28%; }
         th, td {
           padding: .6rem .75rem;
           text-align: start;
@@ -111,9 +124,16 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           overflow-wrap: anywhere;
         }
         tbody tr { border-top: 1px solid var(--divider-color, transparent); }
-        th[scope="row"] { font-weight: 400; }
+        th[scope="row"], th[scope="rowgroup"] { font-weight: 400; }
+        .device-sensors th[scope="row"] { padding-inline-start: 1.5rem; }
+        .standalone-sensors small {
+          display: block;
+          margin-inline-start: 1.75rem;
+          color: var(--secondary-text-color);
+        }
+        .icon-label { display: inline-flex; align-items: center; gap: .5rem; max-width: 100%; }
+        .icon-label ha-icon { flex: none; --mdc-icon-size: 1.25rem; }
         .reading { text-align: end; font-variant-numeric: tabular-nums; }
-        td.reading { white-space: nowrap; }
         .sensor-issue, .energy-note { color: var(--secondary-text-color); font-size: .875rem; }
         .sensor-issue { display: block; margin-block-start: .15rem; }
         .reading-switches { display: flex; flex-wrap: wrap; column-gap: 1.5rem; }
@@ -154,9 +174,15 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           .switch-track::before { background: ButtonText; forced-color-adjust: none; }
         }
         @media (max-width: 600px) {
+          .reading-column { width: 30%; }
+          .calculation-column { width: 34%; }
           th, td { padding-inline: .5rem; }
+          .device-sensors th[scope="row"] { padding-inline-start: 1rem; }
         }
-        a, button { color: var(--link-text-color, var(--primary-color)); }
+        a, button, tbody button ha-icon {
+          color: var(--link-text-color, var(--primary-color));
+        }
+        .back-link ha-icon { color: inherit; }
         button {
           background: none;
           border: 0;
@@ -165,6 +191,10 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           padding: 0;
           text-align: start;
           text-decoration: underline;
+        }
+        .back-link, tbody a, tbody button {
+          color: inherit;
+          text-decoration: none;
         }
       </style>
       <main></main>
@@ -286,7 +316,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render group readings, deviation, and source tables with their device groupings. */
+  /** Render the linked group measurements and the source tables grouped by device. */
   #showMembers(
     {
       group,
@@ -301,7 +331,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const focusedSwitch = this.shadowRoot.activeElement?.name;
     const back = document.createElement("button");
     back.type = "button";
-    back.textContent = text.back;
+    back.className = "icon-label back-link";
+    back.append(this.#icon("mdi:arrow-left"), text.back);
     back.addEventListener("click", () => window.history.back());
     const heading = document.createElement("h1");
     heading.textContent = group.name;
@@ -312,21 +343,21 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
     if (groupEntities && Object.keys(groupEntities).length) {
       const table = this.#appendTable(
-        text.groupValues, [text.measurement, text.reading], 1,
+        text.groupValues, [text.measurement, text.reading],
       );
       const body = table.createTBody();
       for (const [measurement, entityId] of Object.entries(groupEntities)) {
         const row = body.insertRow();
-        const label = document.createElement("th");
-        label.scope = "row";
-        label.textContent = text.measurements[measurement];
-        row.append(label);
+        this.#appendEntityHeader(
+          row, entityId, measurement, text.measurements[measurement],
+        );
         this.#appendReading(
           row,
           entityId,
           measurement === "deviation" ? "energy" : measurement,
           text.unavailable,
         );
+        row.insertCell().setAttribute("aria-hidden", "true");
       }
       if (groupEntities.energy || groupEntities.deviation) {
         const note = document.createElement("p");
@@ -435,33 +466,46 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return checked;
   }
 
-  /** Append a scrollable table and return it for the caller to populate. */
-  #appendTable(title, columns, readingColumn) {
+  /** Append a titled card, reserving calculation space even in the group readings table. */
+  #appendTable(title, columns) {
+    const card = document.createElement("ha-card");
     const heading = document.createElement("h2");
+    heading.className = "card-header";
     heading.textContent = title;
     const container = document.createElement("div");
     container.className = "table-container";
     const table = document.createElement("table");
     table.setAttribute("aria-label", title);
+    table.innerHTML = `
+      <colgroup>
+        <col>
+        <col class="reading-column">
+        <col class="calculation-column">
+      </colgroup>
+    `;
     const headers = table.createTHead().insertRow();
     columns.forEach((column, index) => {
       const cell = document.createElement("th");
       cell.scope = "col";
       cell.textContent = column;
-      if (index === readingColumn) cell.className = "reading";
+      if (index === 1) cell.className = "reading";
       headers.append(cell);
     });
+    if (columns.length === 2) headers.insertCell().setAttribute("aria-hidden", "true");
     container.append(table);
-    this.#main.append(heading, container);
+    card.append(heading, container);
+    this.#main.append(card);
     return table;
   }
 
-  /** Append a source table with a row group for each device or standalone section. */
+  /** Render sensor readings grouped by device or listed by entity name. */
   #appendSources(title, sections, text, emptyText) {
     if (!sections.length && !emptyText) return;
 
-    const columns = [text.entity, text.measurement, text.reading, text.calculation];
-    const table = this.#appendTable(title, columns, 2);
+    const showEntityNames = sections.some(({ device }) => !device);
+    const firstColumn = showEntityNames ? text.entity : text.measurement;
+    const columns = [firstColumn, text.reading, text.calculation];
+    const table = this.#appendTable(title, columns);
     if (!sections.length) {
       const cell = table.createTBody().insertRow().insertCell();
       cell.colSpan = columns.length;
@@ -469,6 +513,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
     for (const { device, sensors } of sections) {
       const body = table.createTBody();
+      body.className = device ? "device-sensors" : "standalone-sensors";
       if (device) {
         const label = document.createElement("th");
         label.scope = "rowgroup";
@@ -477,7 +522,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         body.insertRow().append(label);
       }
       for (const sensor of sensors) {
-        this.#appendSensor(body.insertRow(), sensor, text);
+        this.#appendSensor(body.insertRow(), sensor, text, showEntityNames);
       }
     }
   }
@@ -490,16 +535,19 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return link;
   }
 
-  /** Populate one sensor row with its link, reading, calculation role, and issue. */
-  #appendSensor(
-    row,
-    { entity_id: entityId, name, registered, measurement, role, issue },
-    text,
-  ) {
-    const state = this.#hass.states[entityId];
-    const canOpen = state || registered;
+  /** Create a decorative Home Assistant icon to accompany a visible label. */
+  #icon(name) {
+    const icon = document.createElement("ha-icon");
+    icon.setAttribute("icon", name);
+    icon.setAttribute("aria-hidden", "true");
+    return icon;
+  }
+
+  /** Append and return a row header with a measurement icon and an optional details link. */
+  #appendEntityHeader(row, entityId, measurement, name, canOpen = true) {
     const label = document.createElement(canOpen ? "button" : "span");
-    label.textContent = state?.attributes.friendly_name || name || entityId;
+    label.className = "icon-label";
+    label.append(this.#icon(measurementIcons[measurement]), name);
     label.title = entityId;
     if (canOpen) {
       label.type = "button";
@@ -518,7 +566,29 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     entity.scope = "row";
     entity.append(label);
     row.append(entity);
-    row.insertCell().textContent = text.measurements[measurement];
+    return entity;
+  }
+
+  /** Label device sensors by measurement and standalone sensors by entity name. */
+  #appendSensor(
+    row,
+    { entity_id: entityId, name, registered, measurement, role, issue },
+    text,
+    showEntityNames,
+  ) {
+    const state = this.#hass.states[entityId];
+    const measurementName = text.measurements[measurement];
+    const label = showEntityNames
+      ? state?.attributes.friendly_name || name || entityId
+      : measurementName;
+    const header = this.#appendEntityHeader(
+      row, entityId, measurement, label, Boolean(state || registered),
+    );
+    if (showEntityNames) {
+      const kind = document.createElement("small");
+      kind.textContent = measurementName;
+      header.append(kind);
+    }
     this.#appendReading(
       row, entityId, measurement, issue === "missing" ? "—" : text.unavailable,
     );
