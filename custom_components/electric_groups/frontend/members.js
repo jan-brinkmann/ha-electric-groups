@@ -18,6 +18,7 @@ const measurementIcons = {
 const messages = {
   en: {
     back: "Back to group device",
+    groupTypes: { sum: "Sum group", difference: "Difference group" },
     groupValues: "Group readings",
     base: "Base device",
     members: "Group members",
@@ -48,6 +49,7 @@ const messages = {
   },
   de: {
     back: "Zurück zum Gruppengerät",
+    groupTypes: { sum: "Summengruppe", difference: "Differenzgruppe" },
     groupValues: "Gruppenwerte",
     base: "Basisgerät",
     members: "Gruppenmitglieder",
@@ -102,10 +104,26 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         :host { display: block; color: var(--primary-text-color); }
         main { max-width: 58rem; margin: auto; padding: 1.25rem 1rem 2rem; }
         h1 {
+          display: flex;
+          align-items: center;
+          gap: .35em;
           font-size: var(--ha-font-size-3xl, 1.75rem);
           font-weight: var(--ha-font-weight-medium, 500);
           overflow-wrap: anywhere;
         }
+        .group-symbol {
+          flex: none;
+          block-size: .75em;
+          block-size: 1cap;
+          aspect-ratio: 1;
+          background: url("/electric_groups_static/group-symbols.png") no-repeat;
+          /* A 160px crop of the 512px logo leaves 352px for the position offsets. */
+          background-size: calc(100% * 512 / 160);
+          background-position: calc(var(--symbol-x) * 100% / 352) calc(295 * 100% / 352);
+          clip-path: ellipse(48% 50%);
+        }
+        .group-symbol[data-group-type="sum"] { --symbol-x: 48; }
+        .group-symbol[data-group-type="difference"] { --symbol-x: 296; }
         ha-card { display: block; margin-block-start: 1rem; overflow: hidden; }
         ha-card:not(:defined) {
           background: var(--ha-card-background, var(--card-background-color, transparent));
@@ -316,10 +334,11 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render the linked group measurements and the source tables grouped by device. */
+  /** Render the group heading with its type symbol and the linked reading tables. */
   #showMembers(
     {
       group,
+      group_type: groupType,
       group_entities: groupEntities,
       unit_conversions: unitConversions,
       base,
@@ -336,6 +355,14 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     back.addEventListener("click", () => window.history.back());
     const heading = document.createElement("h1");
     heading.textContent = group.name;
+    if (groupType === "sum" || groupType === "difference") {
+      const symbol = document.createElement("span");
+      symbol.className = "group-symbol";
+      symbol.dataset.groupType = groupType;
+      symbol.setAttribute("role", "img");
+      symbol.setAttribute("aria-label", text.groupTypes[groupType]);
+      heading.append(symbol);
+    }
     this.#main.replaceChildren(back, heading);
     this.#readings = [];
     this.#unitConversions = unitConversions;
