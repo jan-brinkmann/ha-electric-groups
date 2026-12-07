@@ -103,12 +103,45 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       <style>
         :host { display: block; color: var(--primary-text-color); }
         main { max-width: 58rem; margin: auto; padding: 1.25rem 1rem 2rem; }
+        .page-header {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          gap: 8px;
+          margin-block-end: 28px;
+        }
+        .back-button {
+          display: grid;
+          place-items: center;
+          align-self: start;
+          inline-size: 48px;
+          aspect-ratio: 1;
+          margin-block-start: 18px;
+          border-radius: 50%;
+          color: inherit;
+          text-decoration: none;
+        }
+        .back-button:hover { background: var(--secondary-background-color); }
+        .back-button:focus-visible {
+          outline: 2px solid var(--primary-color);
+          outline-offset: 2px;
+        }
+        .back-button ha-icon { color: inherit; --mdc-icon-size: 24px; }
+        .integration-name {
+          margin-block-end: 8px;
+          color: var(--primary-color);
+          font-size: .78rem;
+          font-weight: 800;
+          letter-spacing: .12em;
+          text-transform: uppercase;
+        }
         h1 {
           display: flex;
           align-items: center;
           gap: .35em;
-          font-size: var(--ha-font-size-3xl, 1.75rem);
+          margin: 0;
+          font-size: clamp(2.2rem, 5vw, 3.35rem);
           font-weight: var(--ha-font-weight-medium, 500);
+          line-height: 1.1;
           overflow-wrap: anywhere;
         }
         .group-symbol {
@@ -191,6 +224,10 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         @media (forced-colors: active) {
           .switch-track::before { background: ButtonText; forced-color-adjust: none; }
         }
+        @media (max-width: 760px) {
+          .page-header { gap: 4px; }
+          .back-button { inline-size: 44px; margin-block-start: 16px; }
+        }
         @media (max-width: 600px) {
           .reading-column { width: 30%; }
           .calculation-column { width: 34%; }
@@ -200,7 +237,6 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         a, button, tbody button ha-icon {
           color: var(--link-text-color, var(--primary-color));
         }
-        .back-link ha-icon { color: inherit; }
         button {
           background: none;
           border: 0;
@@ -210,7 +246,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           text-align: start;
           text-decoration: underline;
         }
-        .back-link, tbody a, tbody button {
+        tbody a, tbody button {
           color: inherit;
           text-decoration: none;
         }
@@ -334,7 +370,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render the group heading with its type symbol and the linked reading tables. */
+  /** Render the page header with navigation, the group title, and linked readings below. */
   #showMembers(
     {
       group,
@@ -348,11 +384,19 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     text,
   ) {
     const focusedSwitch = this.shadowRoot.activeElement?.name;
+    const header = document.createElement("header");
+    header.className = "page-header";
     const back = document.createElement("button");
     back.type = "button";
-    back.className = "icon-label back-link";
-    back.append(this.#icon("mdi:arrow-left"), text.back);
+    back.className = "back-button";
+    back.setAttribute("aria-label", text.back);
+    back.title = text.back;
+    back.append(this.#icon("mdi:arrow-left"));
     back.addEventListener("click", () => window.history.back());
+    const title = document.createElement("div");
+    const integrationName = document.createElement("div");
+    integrationName.className = "integration-name";
+    integrationName.textContent = "Electric Groups";
     const heading = document.createElement("h1");
     heading.textContent = group.name;
     if (groupType === "sum" || groupType === "difference") {
@@ -363,7 +407,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       symbol.setAttribute("aria-label", text.groupTypes[groupType]);
       heading.append(symbol);
     }
-    this.#main.replaceChildren(back, heading);
+    title.append(integrationName, heading);
+    header.append(back, title);
+    this.#main.replaceChildren(header);
     this.#readings = [];
     this.#unitConversions = unitConversions;
     this.#appendReadingSwitches(text);
