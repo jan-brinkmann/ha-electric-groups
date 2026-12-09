@@ -81,7 +81,9 @@ Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn
 
 Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Jedes Mitglied zählt einmal, wenn mindestens eines seiner Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählt das Basisgerät nie mit.
 
-Unter **Leistungsschwellen** kannst du beim Erstellen oder Bearbeiten der Gruppe für ein Mitglied einen Leistungssensor und eine Schwelle in Watt wählen. Damit ersetzt du für dieses Gerät die Erkennung über Schalter und Licht. Bei einer Schwelle von 10 W zählt das Gerät ab genau 10 W mit. Fehlende Messwerte und Schaltzustände tragen nichts zur Anzahl bei.
+Aktiviere beim Erstellen oder Bearbeiten der Gruppe **Leistungsschwellen konfigurieren**. Im nächsten Schritt kannst du einen Leistungssensor eines vollständig ausgewählten Geräts oder eine einzeln ausgewählte Leistungsentität eines Gruppenmitglieds verwenden. Für eine Lampe mit herkömmlichem Bewegungsmelder kannst du so den vorgelagerten Leistungsmesser als Quelle für den Einschaltzustand verwenden. Bei einer Schwelle von 10 W zählt das Gerät ab genau 10 W mit.
+
+Die Mitgliederübersicht markiert Geräte mit unbekanntem Einschaltzustand. Der Hinweis zeigt, ob die Einschalterkennung noch eingerichtet werden muss oder aktuell ein Messwert oder Schaltzustand fehlt. Der Sensor zählt die Geräte mit bestätigtem Einschaltzustand.
 
 ### Gruppe bearbeiten oder entfernen
 

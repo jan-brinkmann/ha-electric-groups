@@ -8,7 +8,7 @@ from homeassistant.components import panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -232,15 +232,29 @@ def _async_subscribe_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> None:
-    """Send an initial snapshot and updates when the group's source status changes."""
+    """Publish the overview when source statuses or the device-count link change."""
     group_id = group.subentry_id
+    entities = er.async_get(hass)
+    count_unique_id = f"{group_id}_{ACTIVE_DEVICES}"
 
     @callback
-    def send_members() -> None:
+    def send_members(
+        _event: Event[er.EventEntityRegistryUpdatedData] | None = None,
+    ) -> None:
         """Publish the current overview or signal that the group was removed."""
         current = entry.subentries.get(group_id)
         connection.send_event(
             msg_id, _async_members(hass, entry, current, device) if current else None
+        )
+
+    @callback
+    def count_link_changed(data: er.EventEntityRegistryUpdatedData) -> bool:
+        """Identify renames and enablement changes of this group's count entity."""
+        return (
+            data["action"] == "update"
+            and ("old_entity_id" in data or "disabled_by" in data["changes"])
+            and data["entity_id"]
+            == entities.async_get_entity_id("sensor", DOMAIN, count_unique_id)
         )
 
     disconnect = [
@@ -249,10 +263,17 @@ def _async_subscribe_members(
         )
         for kind in MEASUREMENTS
     ]
+    disconnect.append(
+        hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED,
+            send_members,
+            event_filter=count_link_changed,
+        )
+    )
 
     @callback
     def unsubscribe() -> None:
-        """Disconnect the status listeners for this WebSocket subscription."""
+        """Disconnect the source status and entity registry listeners."""
         for cancel in disconnect:
             cancel()
 

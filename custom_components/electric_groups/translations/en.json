@@ -24,11 +24,11 @@
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
-            "power_thresholds": "Power thresholds",
+            "configure_power_thresholds": "Configure power thresholds",
             "import_history": "Import energy history"
           },
           "data_description": {
-            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states.",
+            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step.",
             "import_history": "Combine the energy statistics already recorded for the selected members."
           }
         },
@@ -40,10 +40,17 @@
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
-            "power_thresholds": "Power thresholds"
+            "configure_power_thresholds": "Configure power thresholds"
           },
           "data_description": {
-            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states."
+            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step."
+          }
+        },
+        "power_thresholds": {
+          "title": "Detect on states using power",
+          "description": "Choose a power sensor from the group and a threshold in watts per device. The threshold overrides its switch and light states. The device counts as on at or above that value.",
+          "data": {
+            "power_thresholds": "Power thresholds"
           }
         }
       },
@@ -52,7 +59,8 @@
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
-        "threshold_requires_member_power": "Select an enabled, compatible power sensor on a group member.",
+        "threshold_requires_member_power": "Choose a power sensor included in the group.",
+        "no_threshold_sources": "First add a device with a power sensor or select a power sensor on a member device.",
         "duplicate_power_threshold": "Set at most one power threshold per device.",
         "invalid_power_threshold": "Enter a finite threshold in watts.",
         "select_members": "Select at least one compatible member device or sensor.",
@@ -75,12 +83,12 @@
             "devices": "Devices to subtract",
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
-            "power_thresholds": "Power thresholds",
+            "configure_power_thresholds": "Configure power thresholds",
             "base_device": "Base device",
             "import_history": "Import energy history"
           },
           "data_description": {
-            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states.",
+            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step.",
             "import_history": "Combine the energy statistics already recorded for the selected members."
           }
         },
@@ -92,11 +100,18 @@
             "devices": "Devices to subtract",
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
-            "power_thresholds": "Power thresholds",
+            "configure_power_thresholds": "Configure power thresholds",
             "base_device": "Base device"
           },
           "data_description": {
-            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states."
+            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step."
+          }
+        },
+        "power_thresholds": {
+          "title": "Detect on states using power",
+          "description": "Choose a power sensor from the group and a threshold in watts per device. The threshold overrides its switch and light states. The device counts as on at or above that value.",
+          "data": {
+            "power_thresholds": "Power thresholds"
           }
         }
       },
@@ -105,10 +120,11 @@
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
-        "threshold_requires_member_power": "Select an enabled, compatible power sensor on a device to subtract.",
+        "threshold_requires_member_power": "Choose a power sensor included in the group.",
+        "no_threshold_sources": "First add a device with a power sensor or select a power sensor on a member device.",
         "duplicate_power_threshold": "Set at most one power threshold per device.",
         "invalid_power_threshold": "Enter a finite threshold in watts.",
-        "select_members": "Select at least one device or sensor as a group member.",
+        "select_members": "Select at least one member with a usable meter, a switch, a light, or a power threshold.",
         "history_requires_energy": "The group needs at least one energy entity to import history.",
         "history_requires_recorder": "Set up Recorder before importing energy statistics.",
         "base_device_requires_one_energy_sensor": "The base device must have exactly one enabled, compatible energy sensor.",
@@ -153,7 +169,10 @@
         "name": "Power"
       },
       "active_devices": {
-        "name": "Active devices"
+        "name": "Active devices",
+        "state_attributes": {
+          "device_detection_issues": { "name": "Devices with unknown on/off states" }
+        }
       },
       "deviation": {
         "name": "Deviation"

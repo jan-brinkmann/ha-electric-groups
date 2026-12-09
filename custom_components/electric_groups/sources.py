@@ -23,6 +23,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
+    CONF_POWER_ENTITIES,
     CONF_SOURCES,
     DOMAIN,
     ENTITY_FIELDS,
@@ -135,6 +136,27 @@ def member_device_ids(
                     entity.device_id
                 )
     return members - bases
+
+
+@callback
+def member_power_entities(
+    hass: HomeAssistant, data: Mapping[str, Any], *, is_difference: bool
+) -> set[str]:
+    """Find selected power sources assigned to non-base member devices."""
+    registry = er.async_get(hass)
+    members = member_device_ids(registry, data, is_difference=is_difference)
+    power = SensorDeviceClass.POWER
+    refs = set(data.get(CONF_POWER_ENTITIES, ())) | data[CONF_SOURCES][power].keys()
+    # Whole-device selections also supply power for detection in energy-only groups.
+    for device_id in data.get(CONF_DEVICES, ()):
+        refs.update(device_sources(hass, device_id)[power])
+    return {
+        entity.entity_id
+        for ref in refs
+        if (entity := registry.async_get(ref)) is not None
+        and entity.device_id in members
+        and source_class(hass, entity.entity_id) == power
+    }
 
 
 def read_measurement(
