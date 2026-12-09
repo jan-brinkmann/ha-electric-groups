@@ -75,6 +75,12 @@ Der Schalter **Automatisch aktualisieren** ist standardmäßig aktiv. Schalte ih
 
 Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich beide Einstellungen.
 
+Unter **Mitglieder sortieren nach** kannst du Geräte und Sensoren ohne Gerät nach Name, Leistung oder Energieverbrauch sortieren. Bei Leistung und Energie stehen die höchsten verfügbaren Werte zuerst. Pro Gerät zählt die Summe seiner verfügbaren Messwerte, die für diese Messgröße in die Gruppe eingehen. Bei einer Differenzgruppe steht das Basisgerät vor den übrigen Mitgliedern. Die Reihenfolge wird beim Laden, bei der Auswahl einer Sortierung oder über **Erneut sortieren** festgelegt. Automatische Aktualisierungen ändern nur die angezeigten Werte und Hinweise. Bei pausierter Aktualisierung verwendet die Sortierung die angezeigten Werte.
+
+Mit **Namenspräfixe ignorieren** wird `Shelly Esstisch` unter E einsortiert. Der Schalter ist standardmäßig aus. Der Browser merkt sich die Sortierwahl und den Schalter für deinen Benutzer. Unter **Einstellungen → Geräte & Dienste → Electric Groups → Konfigurieren** kannst du die gemeinsame Liste **Namenspräfixe** für alle Gruppen bearbeiten. Gib die Präfixe zeilenweise oder durch Kommas getrennt ein.
+
+Die Vorgaben stehen in `custom_components/electric_groups/name_prefixes.txt`. Home Assistant liest Änderungen an dieser Datei beim nächsten Start ein. Bei einer leeren oder fehlenden Datei ist die Vorgabe leer. Du kannst im Konfigurationsdialog eigene Präfixe eintragen oder eine leere Liste speichern.
+
 Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und in der Mitgliederübersicht. Er zeigt die Gruppenenergie abzüglich der aktuellen Zählerstände in kWh. Bei einer Summengruppe werden die Zählerstände addiert. Bei einer Differenzgruppe werden die Mitglieder vom Basiswert abgezogen. Die Berechnung verwendet ungerundete Werte. Fehlt der Gruppenwert oder ein benötigter Zählerstand, ist die Abweichung nicht verfügbar.
 
 ### Gruppe bearbeiten oder entfernen

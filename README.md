@@ -75,6 +75,12 @@ The **Update automatically** switch is on by default. Turn it off to freeze the 
 
 The **Limit kWh to three decimal places** switch is on by default and rounds kWh readings in these tables as needed, with ties rounded away from zero. Your browser remembers both settings.
 
+Use **Sort members by** to sort devices and standalone sensors by name, power, or energy. Power and energy sort highest first using the sum of each device's available readings that contribute to the group for that measurement. The base device in a difference group appears above the other members. The page sorts on load, when you choose a sort order, or when you select **Sort again**. Automatic updates refresh readings and notices while keeping the order in place. If updates are paused, sorting uses the readings you see.
+
+Turn on **Ignore name prefixes** to sort `Shelly Dining room` under D. The switch is off by default. Your browser remembers the switch and sort order for your user. Edit the shared **Name prefixes** list under **Settings → Devices & services → Electric Groups → Configure**. Enter prefixes on separate lines or separate them with commas.
+
+The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Home Assistant reads changes to this file the next time it starts. An empty or missing file gives you an empty default list. You can enter your own prefixes or save an empty list in the configuration dialog.
+
 The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and in the members overview. It shows group energy minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
 
 ### Edit or remove a group

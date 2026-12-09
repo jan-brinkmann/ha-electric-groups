@@ -173,16 +173,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) -> 
         await entry.runtime_data.async_save()
     if modes != saved_modes:
         await entry.runtime_data.async_save_availability()
-    entry.async_on_unload(entry.add_update_listener(_async_groups_updated))
+
+    loaded_groups = [group.as_dict() for group in entry.subentries.values()]
+
+    async def async_groups_updated(
+        hass: HomeAssistant, entry: ElectricGroupsEntry
+    ) -> None:
+        """Reload the meters when their configuration changes."""
+        if loaded_groups != [group.as_dict() for group in entry.subentries.values()]:
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(async_groups_updated))
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     return True
-
-
-async def _async_groups_updated(
-    hass: HomeAssistant, entry: ElectricGroupsEntry
-) -> None:
-    """Refresh virtual devices after a subentry was added, edited, or removed."""
-    hass.config_entries.async_schedule_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) -> bool:

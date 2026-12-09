@@ -76,12 +76,18 @@ from pytest_homeassistant.typing import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
-from custom_components.electric_groups import ElectricGroupsEntry, interpolation, sensor
+from custom_components.electric_groups import (
+    ElectricGroupsEntry,
+    interpolation,
+    name_prefixes,
+    sensor,
+)
 from custom_components.electric_groups.const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
     CONF_ENERGY_ENTITIES,
     CONF_IMPORT_HISTORY,
+    CONF_NAME_PREFIXES,
     CONF_POWER_ENTITIES,
     CONF_SOURCES,
     DOMAIN,
@@ -376,6 +382,7 @@ async def test_group_members_page(
     command = {"type": f"{DOMAIN}/members", "group_id": group_id}
     await ws.send_json_auto_id(command)
     overview = (await ws.receive_json())["result"]
+    assert isinstance(overview.pop("name_prefixes"), list)
     sensors = overview.pop("sensors")
     conversions = overview.pop("unit_conversions")
     assert conversions["energy"]["unit"] == "kWh"
@@ -470,6 +477,79 @@ async def test_group_members_page(
     await hass.async_block_till_done()
     await ws.send_json_auto_id(command)
     assert (await ws.receive_json())["error"]["code"] == "not_found"
+
+
+@pytest.mark.parametrize(
+    ("file_text", "defaults"),
+    [
+        ("Shelly\n TRÅDFRI \nSHELLY\n", ["Shelly", "TRÅDFRI"]),
+        ("", []),
+        (None, []),
+    ],
+    ids=["populated-file", "empty-file", "missing-file"],
+)
+async def test_group_members_name_prefix_options(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    file_text: str | None,
+    defaults: list[str],
+) -> None:
+    """Share file defaults and custom lists, including empty ones, between groups."""
+    prefix_file = tmp_path / "name_prefixes.txt"
+    if file_text is not None:
+        await hass.async_add_executor_job(prefix_file.write_text, file_text, "utf-8")
+    monkeypatch.setattr(name_prefixes, "_DEFAULT_PREFIXES_FILE", prefix_file)
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    entry = await create_integration(hass)
+    set_energy(hass, "sensor.meter", 1)
+    for name in ("Floor", "House"):
+        result = await submit_group(
+            hass,
+            entry,
+            GROUP_SUM,
+            {CONF_NAME: name, CONF_ENERGY_ENTITIES: ["sensor.meter"]},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+    runtime_data = entry.runtime_data
+    ws = await hass_ws_client()
+
+    async def assert_shared_prefixes(expected: list[str]) -> None:
+        """Check every group's overview for the current integration setting."""
+        for group_id in entry.subentries:
+            await ws.send_json_auto_id(
+                {"type": f"{DOMAIN}/members", "group_id": group_id}
+            )
+            assert (await ws.receive_json())["result"]["name_prefixes"] == expected
+
+    manager = hass.config_entries.options
+    form = await manager.async_init(entry.entry_id)
+    assert form["type"] is FlowResultType.FORM
+    (field,) = form["data_schema"].schema
+    assert field.description["suggested_value"] == "\n".join(defaults)
+    await assert_shared_prefixes(defaults)
+    updated = await manager.async_configure(
+        form["flow_id"], {CONF_NAME_PREFIXES: " Eigener   Zähler, Shelly\nSHELLY\n\n"}
+    )
+    assert updated["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data is runtime_data
+    await assert_shared_prefixes(["Eigener Zähler", "Shelly"])
+
+    form = await manager.async_init(entry.entry_id)
+    (field,) = form["data_schema"].schema
+    assert field.description["suggested_value"] == "Eigener Zähler\nShelly"
+    cleared = await manager.async_configure(form["flow_id"], {})
+    assert cleared["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_NAME_PREFIXES] == []
+    await assert_shared_prefixes([])
+
+    form = await manager.async_init(entry.entry_id)
+    (field,) = form["data_schema"].schema
+    assert field.description["suggested_value"] == ""
 
 
 async def test_group_members_live_source_issues(
