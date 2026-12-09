@@ -51,18 +51,32 @@
             "name": "Gruppenname",
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
-            "power_entities": "Leistungssensoren"
+            "power_entities": "Leistungssensoren",
+            "rebuild_history": "Energiehistorie neu aufbauen"
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Energiehistorie von {group} neu aufbauen",
+          "description": "Der bisherige Energieverlauf und die Kurz- und Langzeitstatistiken des Gruppen-Energiesensors werden dauerhaft gelöscht. Home Assistant berechnet die Historie aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
+          "data": {
+            "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
       "error": {
+        "confirm_history_rebuild": "Bestätige, dass die bestehende Energiehistorie gelöscht werden darf.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Ein ausgewähltes Gerät hat keinen aktivierten, kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
         "select_members": "Wähle mindestens ein kompatibles Gerät oder einen kompatiblen Sensor als Mitglied aus.",
         "history_requires_energy": "Für den Import muss die Gruppe mindestens eine Energieentität enthalten.",
-        "history_requires_recorder": "Richte Recorder ein, bevor du Energiestatistiken importierst."
+        "history_requires_recorder": "Richte Recorder ein, bevor du Energiestatistiken importierst.",
+        "history_requires_recorded_sensor": "Aktiviere den Energiesensor der Gruppe und stelle sicher, dass Recorder ihn aufzeichnet."
+      },
+      "abort": {
+        "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant.",
+        "rebuild_group_changed": "Die Gruppe wurde zwischenzeitlich geändert. Öffne die Gruppeneinstellungen erneut."
       }
     },
     "difference": {
@@ -95,11 +109,20 @@
             "devices": "Abzuziehende Geräte",
             "energy_entities": "Abzuziehende Energiesensoren",
             "power_entities": "Abzuziehende Leistungssensoren",
-            "base_device": "Basisgerät"
+            "base_device": "Basisgerät",
+            "rebuild_history": "Energiehistorie neu aufbauen"
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Energiehistorie von {group} neu aufbauen",
+          "description": "Der bisherige Energieverlauf und die Kurz- und Langzeitstatistiken des Gruppen-Energiesensors werden dauerhaft gelöscht. Home Assistant berechnet die Historie aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
+          "data": {
+            "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
       "error": {
+        "confirm_history_rebuild": "Bestätige, dass die bestehende Energiehistorie gelöscht werden darf.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Ein ausgewähltes Gerät hat keinen aktivierten, kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
@@ -107,8 +130,13 @@
         "select_members": "Wähle mindestens ein Gerät oder einen Sensor, dessen Messwerte die Gruppe abziehen kann.",
         "history_requires_energy": "Für den Import muss die Gruppe mindestens eine Energieentität enthalten.",
         "history_requires_recorder": "Richte Recorder ein, bevor du Energiestatistiken importierst.",
+        "history_requires_recorded_sensor": "Aktiviere den Energiesensor der Gruppe und stelle sicher, dass Recorder ihn aufzeichnet.",
         "base_device_requires_one_energy_sensor": "Das Basisgerät muss genau einen aktivierten, kompatiblen Energiesensor haben.",
         "overlapping_base": "Ein Basissensor darf nicht gleichzeitig als Mitglied abgezogen werden."
+      },
+      "abort": {
+        "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant.",
+        "rebuild_group_changed": "Die Gruppe wurde zwischenzeitlich geändert. Öffne die Gruppeneinstellungen erneut."
       }
     }
   },

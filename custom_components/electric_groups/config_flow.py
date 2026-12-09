@@ -2,9 +2,11 @@
 
 from collections.abc import Mapping
 from typing import Any, ClassVar
+from uuid import uuid4
 
 import probatio as prob
 from homeassistant.components.recorder import DOMAIN as RECORDER_DOMAIN
+from homeassistant.components.recorder import is_entity_recorded
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -29,8 +31,10 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
+    CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
     CONF_NAME_PREFIXES,
+    CONF_REBUILD_HISTORY,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
     CONF_SOURCES,
     DOMAIN,
@@ -46,6 +50,7 @@ from .sources import SourceWeights, device_sources, entity_reference, source_cla
 SENSOR_FILTERS = [
     {"domain": "sensor", "device_class": device_class} for device_class in MEASUREMENTS
 ]
+_CONF_CONFIRM_REBUILD = "confirm_rebuild"
 
 
 class ElectricGroupsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -111,6 +116,8 @@ class GroupFlow(ConfigSubentryFlow):
     """Select devices and individual sensors for a group."""
 
     group_type: ClassVar[str]
+    _rebuild_data: dict[str, Any]
+    _rebuild_previous_data: Mapping[str, Any]
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -121,9 +128,45 @@ class GroupFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Change an existing group's name or members."""
+        """Edit an existing group and offer to rebuild its energy history."""
         return self._async_form(
             "reconfigure", user_input, self._get_reconfigure_subentry()
+        )
+
+    async def async_step_confirm_rebuild(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Save the new selections and queue a rebuild after explicit consent."""
+        if user_input is not None and user_input[_CONF_CONFIRM_REBUILD]:
+            subentry = self._get_reconfigure_subentry()
+            if subentry.data is not self._rebuild_previous_data:
+                return self.async_abort(reason="rebuild_group_changed")
+            if self._async_has_cycle(subentry, self._rebuild_data[CONF_SOURCES]):
+                return self._async_show_rebuild_confirmation({"base": "cyclic_group"})
+            data = self._rebuild_data | {CONF_HISTORY_REBUILD_ID: uuid4().hex}
+            return self.async_update_and_abort(
+                self._get_entry(),
+                subentry,
+                title=data[CONF_NAME],
+                data=data,
+                reason="history_rebuild_scheduled",
+            )
+        return self._async_show_rebuild_confirmation(
+            {"base": "confirm_history_rebuild"} if user_input is not None else {}
+        )
+
+    @callback
+    def _async_show_rebuild_confirmation(
+        self, errors: dict[str, str]
+    ) -> SubentryFlowResult:
+        """Warn about deleted data and require a separate confirmation."""
+        return self.async_show_form(
+            step_id="confirm_rebuild",
+            data_schema=prob.Schema(
+                {prob.Required(_CONF_CONFIRM_REBUILD, default=False): BooleanSelector()}
+            ),
+            errors=errors,
+            description_placeholders={"group": self._rebuild_data[CONF_NAME]},
         )
 
     @callback
@@ -133,7 +176,7 @@ class GroupFlow(ConfigSubentryFlow):
         user_input: dict[str, Any] | None,
         subentry: ConfigSubentry | None = None,
     ) -> SubentryFlowResult:
-        """Validate group selections and assign the availability default on creation."""
+        """Validate selections and defer destructive changes to confirmation."""
         errors: dict[str, str] = {}
         previous = subentry.data if subentry is not None else {}
         if user_input is not None:
@@ -142,16 +185,24 @@ class GroupFlow(ConfigSubentryFlow):
             data[CONF_IMPORT_HISTORY] = (
                 user_input.get(CONF_IMPORT_HISTORY, False)
                 if subentry is None
-                else previous[CONF_IMPORT_HISTORY]
+                else previous.get(CONF_IMPORT_HISTORY, False)
             )
             if not data[CONF_NAME]:
                 errors[CONF_NAME] = "empty_name"
             sources = self._async_build_sources(data, errors)
-            if subentry is None and data[CONF_IMPORT_HISTORY]:
+            rebuild = subentry is not None and user_input.get(
+                CONF_REBUILD_HISTORY, False
+            )
+            if rebuild or (subentry is None and data[CONF_IMPORT_HISTORY]):
+                field = CONF_REBUILD_HISTORY if rebuild else CONF_IMPORT_HISTORY
                 if not sources[SensorDeviceClass.ENERGY]:
-                    errors[CONF_IMPORT_HISTORY] = "history_requires_energy"
+                    errors[field] = "history_requires_energy"
                 elif RECORDER_DOMAIN not in self.hass.config.components:
-                    errors[CONF_IMPORT_HISTORY] = "history_requires_recorder"
+                    errors[field] = "history_requires_recorder"
+                elif subentry is not None and not self._async_can_record_energy(
+                    subentry.subentry_id
+                ):
+                    errors[field] = "history_requires_recorded_sensor"
             if (
                 not errors
                 and subentry is not None
@@ -166,6 +217,14 @@ class GroupFlow(ConfigSubentryFlow):
                 )
                 if subentry is None:
                     return self.async_create_entry(title=data[CONF_NAME], data=data)
+                if rebuild:
+                    self._rebuild_data = data
+                    self._rebuild_previous_data = previous
+                    return self._async_show_rebuild_confirmation({})
+                if CONF_HISTORY_REBUILD_ID in previous and sources == previous.get(
+                    CONF_SOURCES
+                ):
+                    data[CONF_HISTORY_REBUILD_ID] = previous[CONF_HISTORY_REBUILD_ID]
                 return self.async_update_and_abort(
                     self._get_entry(), subentry, title=data[CONF_NAME], data=data
                 )
@@ -180,7 +239,7 @@ class GroupFlow(ConfigSubentryFlow):
 
     @callback
     def _async_schema(self, existing: Mapping[str, Any], creating: bool) -> prob.Schema:
-        """Render native device and entity pickers with current entity IDs."""
+        """Render member pickers and the history option for the current step."""
         registry = er.async_get(self.hass)
         suggested = dict(existing)
         for key in ENTITY_FIELDS:
@@ -211,13 +270,24 @@ class GroupFlow(ConfigSubentryFlow):
                     "multiple": True,
                 }
             )
-        if creating:
-            schema[prob.Optional(CONF_IMPORT_HISTORY, default=False)] = (
-                BooleanSelector()
-            )
+        history_field = CONF_IMPORT_HISTORY if creating else CONF_REBUILD_HISTORY
+        schema[prob.Optional(history_field, default=False)] = BooleanSelector()
         return self.add_suggested_values_to_schema(
             prob.Schema(schema),
             {key: value for key, value in suggested.items() if value is not None},
+        )
+
+    @callback
+    def _async_can_record_energy(self, group_id: str) -> bool:
+        """Check Recorder filters and the enabled status of the group's sensor."""
+        registry = er.async_get(self.hass)
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{group_id}_{SensorDeviceClass.ENERGY}"
+        )
+        if entity_id is None:
+            return True
+        return not registry.entities[entity_id].disabled and is_entity_recorded(
+            self.hass, entity_id
         )
 
     @callback
