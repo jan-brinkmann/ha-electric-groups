@@ -18,6 +18,7 @@ CONF_ENERGY_ENTITIES = "energy_entities"
 CONF_POWER_ENTITIES = "power_entities"
 CONF_BASE_DEVICE = "base_device"
 CONF_IMPORT_HISTORY = "import_history"
+CONF_NAME_PREFIXES = "name_prefixes"
 CONF_REQUIRE_ALL_SOURCES_DEFAULT = "require_all_sources_default"
 CONF_SOURCES = "sources"
 

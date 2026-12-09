@@ -8,6 +8,20 @@
       }
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Mitgliederübersicht",
+        "description": "Diese Präfixliste gilt für alle Gruppen. Aktiviere in der Mitgliederübersicht den Schalter **Namenspräfixe ignorieren**, um nach dem restlichen Namen zu sortieren.",
+        "data": {
+          "name_prefixes": "Namenspräfixe"
+        },
+        "data_description": {
+          "name_prefixes": "Gib ein Präfix pro Zeile ein oder trenne die Präfixe durch Kommas. Ein leeres Feld speichert eine leere Liste."
+        }
+      }
+    }
+  },
   "config_subentries": {
     "sum": {
       "entry_type": "Elektrische Summengruppe",

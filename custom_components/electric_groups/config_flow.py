@@ -12,6 +12,7 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     ConfigSubentry,
     ConfigSubentryFlow,
+    OptionsFlow,
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_NAME
@@ -22,12 +23,14 @@ from homeassistant.helpers.selector import (
     DeviceSelector,
     EntitySelector,
     TextSelector,
+    TextSelectorConfig,
 )
 
 from .const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
     CONF_IMPORT_HISTORY,
+    CONF_NAME_PREFIXES,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
     CONF_SOURCES,
     DOMAIN,
@@ -37,6 +40,7 @@ from .const import (
     MEASUREMENTS,
     NAME,
 )
+from .name_prefixes import async_load_default_name_prefixes, parse_name_prefixes
 from .sources import SourceWeights, device_sources, entity_reference, source_class
 
 SENSOR_FILTERS = [
@@ -55,6 +59,12 @@ class ElectricGroupsConfigFlow(ConfigFlow, domain=DOMAIN):
         """Expose a creation button for each group type."""
         return {GROUP_SUM: SumGroupFlow, GROUP_DIFFERENCE: DifferenceGroupFlow}
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Open the shared members overview settings."""
+        return ElectricGroupsOptionsFlow()
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -62,6 +72,39 @@ class ElectricGroupsConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             return self.async_create_entry(title=NAME, data={})
         return self.async_show_form(step_id="user")
+
+
+class ElectricGroupsOptionsFlow(OptionsFlow):
+    """Configure the name prefixes available to every group."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Edit and save the shared list, accepting lines or comma-separated values."""
+        options = self.config_entry.options
+        if user_input is not None:
+            prefixes = parse_name_prefixes(user_input.get(CONF_NAME_PREFIXES, ""))
+            return self.async_create_entry(
+                title="",
+                data={**options, CONF_NAME_PREFIXES: prefixes},
+            )
+
+        prefixes = options.get(CONF_NAME_PREFIXES)
+        if prefixes is None:
+            prefixes = await async_load_default_name_prefixes(self.hass)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                prob.Schema(
+                    {
+                        prob.Optional(CONF_NAME_PREFIXES): TextSelector(
+                            TextSelectorConfig(multiline=True)
+                        )
+                    }
+                ),
+                {CONF_NAME_PREFIXES: "\n".join(prefixes)},
+            ),
+        )
 
 
 class GroupFlow(ConfigSubentryFlow):

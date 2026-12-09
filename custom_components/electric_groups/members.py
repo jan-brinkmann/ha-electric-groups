@@ -16,6 +16,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
+    CONF_NAME_PREFIXES,
     CONF_SOURCES,
     DEVIATION,
     DOMAIN,
@@ -23,6 +24,11 @@ from .const import (
     GROUP_DIFFERENCE,
     MEASUREMENTS,
     MEMBERS_PANEL_PATH,
+)
+from .name_prefixes import (
+    DATA_DEFAULT_NAME_PREFIXES,
+    SIGNAL_NAME_PREFIXES_CHANGED,
+    async_load_default_name_prefixes,
 )
 from .source_status import source_status_signal
 from .sources import SourceWeights
@@ -61,7 +67,8 @@ class MemberSensor(TypedDict):
 
 
 async def async_register_members_panel(hass: HomeAssistant, _component: str) -> None:
-    """Serve panel assets and register the admin-only route and WebSocket command."""
+    """Load prefix defaults and register the admin-only panel and WebSocket command."""
+    await async_load_default_name_prefixes(hass)
     component = Path(__file__).parent
     module = component / "frontend" / "members.js"
     icon = component / "brand" / "icon@2x.png"
@@ -170,7 +177,7 @@ def _async_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> dict[str, Any]:
-    """Return the group type, its members, and its enabled group readings."""
+    """Return the group members, enabled readings, and shared name prefixes."""
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
     base_id = group.data.get(CONF_BASE_DEVICE)
@@ -194,6 +201,9 @@ def _async_members(
         "group": _device_details(device),
         "group_type": group.subentry_type,
         "unit_conversions": _UNIT_CONVERSIONS,
+        "name_prefixes": entry.options.get(
+            CONF_NAME_PREFIXES, hass.data[DATA_DEFAULT_NAME_PREFIXES]
+        ),
         "group_entities": {
             kind: entity_id
             for kind in (*MEASUREMENTS, DEVIATION)
@@ -232,7 +242,7 @@ def _async_subscribe_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> None:
-    """Send an initial snapshot and updates when the group's source status changes."""
+    """Send a snapshot and publish source status or shared prefix changes."""
     group_id = group.subentry_id
 
     @callback
@@ -249,10 +259,13 @@ def _async_subscribe_members(
         )
         for kind in MEASUREMENTS
     ]
+    disconnect.append(
+        async_dispatcher_connect(hass, SIGNAL_NAME_PREFIXES_CHANGED, send_members)
+    )
 
     @callback
     def unsubscribe() -> None:
-        """Disconnect the status listeners for this WebSocket subscription."""
+        """Disconnect the overview listeners for this WebSocket subscription."""
         for cancel in disconnect:
             cancel()
 
@@ -273,7 +286,7 @@ def _async_subscribe_members(
 def _async_websocket_members(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Return the members overview once or subscribe to its source status updates."""
+    """Return the members overview once or subscribe to its updates."""
     group_id = msg["group_id"]
     devices = dr.async_get(hass)
     for entry in hass.config_entries.async_entries(DOMAIN):
