@@ -1,8 +1,10 @@
 """Resolve group selections and normalize meter readings."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
+from typing import Any, TypedDict
 
 from homeassistant.components.sensor import (
     ATTR_LAST_RESET,
@@ -13,14 +15,30 @@ from homeassistant.components.sensor import (
 from homeassistant.components.sensor import (
     DOMAIN as SENSOR_DOMAIN,
 )
-from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT
+from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT, Platform
 from homeassistant.core import HomeAssistant, State, callback, split_entity_id
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from .const import MEASUREMENTS
+from .const import (
+    CONF_BASE_DEVICE,
+    CONF_DEVICES,
+    CONF_SOURCES,
+    DOMAIN,
+    ENTITY_FIELDS,
+    MEASUREMENTS,
+)
+
+CONTROL_DOMAINS = (Platform.SWITCH, Platform.LIGHT)
 
 type SourceWeights = dict[str, int]
+
+
+class PowerThreshold(TypedDict):
+    """The selected power entity reference and its inclusive threshold in watts."""
+
+    entity_id: str
+    watts: float
 
 
 @dataclass(frozen=True)
@@ -78,6 +96,45 @@ def device_sources(
         if (device_class := source_class(hass, entry.entity_id)) is not None:
             sources[device_class].add(entry.id)
     return sources
+
+
+@callback
+def device_controls(registry: er.EntityRegistry, device_id: str) -> list[str]:
+    """Find enabled relays and lights used for regular device operation."""
+    return [
+        entity.entity_id
+        for entity in er.async_entries_for_device(registry, device_id)
+        if entity.domain in CONTROL_DOMAINS
+        and entity.entity_category is None
+        and entity.platform != DOMAIN
+    ]
+
+
+@callback
+def member_device_ids(
+    registry: er.EntityRegistry, data: Mapping[str, Any], *, is_difference: bool
+) -> set[str]:
+    """Resolve selected and metered members by device, excluding all base sources."""
+    members: set[str] = set()
+    for device_id in data.get(CONF_DEVICES, ()):
+        # A saved device ID can refer to multiple devices after a registry split.
+        current_ids = {
+            entity.device_id
+            for entity in er.async_entries_for_device(
+                registry, device_id, include_disabled_entities=True
+            )
+            if entity.device_id is not None
+        }
+        members.update(current_ids or {device_id})
+    bases = {data.get(CONF_BASE_DEVICE)} if is_difference else set()
+    for field, kind in ENTITY_FIELDS.items():
+        selections = dict.fromkeys(data.get(field, ()), -1) | data[CONF_SOURCES][kind]
+        for ref, weight in selections.items():
+            if (entity := registry.async_get(ref)) and entity.device_id is not None:
+                (bases if is_difference and weight > 0 else members).add(
+                    entity.device_id
+                )
+    return members - bases
 
 
 def read_measurement(

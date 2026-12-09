@@ -77,6 +77,12 @@ Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig akt
 
 Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und in der Mitgliederübersicht. Er zeigt die Gruppenenergie abzüglich der aktuellen Zählerstände in kWh. Bei einer Summengruppe werden die Zählerstände addiert. Bei einer Differenzgruppe werden die Mitglieder vom Basiswert abgezogen. Die Berechnung verwendet ungerundete Werte. Fehlt der Gruppenwert oder ein benötigter Zählerstand, ist die Abweichung nicht verfügbar.
 
+### Eingeschaltete Geräte
+
+Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Jedes Mitglied zählt einmal, wenn mindestens eines seiner Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählt das Basisgerät nie mit.
+
+Unter **Leistungsschwellen** kannst du beim Erstellen oder Bearbeiten der Gruppe für ein Mitglied einen Leistungssensor und eine Schwelle in Watt wählen. Damit ersetzt du für dieses Gerät die Erkennung über Schalter und Licht. Bei einer Schwelle von 10 W zählt das Gerät ab genau 10 W mit. Fehlende Messwerte und Schaltzustände tragen nichts zur Anzahl bei.
+
 ### Gruppe bearbeiten oder entfernen
 
 Öffne unter **Einstellungen → Geräte & Dienste → Electric Groups** das Menü neben der Gruppe. Dort kannst du die Gruppe bearbeiten oder entfernen. Beim Bearbeiten kannst du den Namen und die Auswahl der Geräte und Sensoren ändern. Bei einer Differenzgruppe kannst du auch ein anderes Basisgerät wählen.

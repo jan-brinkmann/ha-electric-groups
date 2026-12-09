@@ -41,7 +41,7 @@ from homeassistant.const import (
     UnitOfEnergy,
     UnitOfPower,
 )
-from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant, split_entity_id
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
@@ -83,6 +83,7 @@ from custom_components.electric_groups.const import (
     CONF_ENERGY_ENTITIES,
     CONF_IMPORT_HISTORY,
     CONF_POWER_ENTITIES,
+    CONF_POWER_THRESHOLDS,
     CONF_SOURCES,
     DOMAIN,
     GROUP_DIFFERENCE,
@@ -132,6 +133,15 @@ def register_meter_device(hass: HomeAssistant, name: str, *sensors: str) -> str:
             suggested_object_id=object_id,
         )
     return device.id
+
+
+def register_control(hass: HomeAssistant, device_id: str, entity_id: str) -> str:
+    """Register a relay or light on the given device and return its entity ID."""
+    domain, object_id = split_entity_id(entity_id)
+    entity = er.async_get(hass).async_get_or_create(
+        domain, "demo", object_id, device_id=device_id, suggested_object_id=object_id
+    )
+    return entity.entity_id
 
 
 async def submit_group(
@@ -315,6 +325,152 @@ async def test_sum_group_device_and_entity_selection(
     assert not devices.async_get(energy.device_id)
 
 
+async def test_active_devices_counts_each_switchable_member_once(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Count relays and lights without meters and follow registry changes."""
+    entry = await create_integration(hass)
+    plug = register_meter_device(hass, "Kitchen plug")
+    bulb = register_meter_device(hass, "Kitchen bulb")
+    relay = register_control(hass, plug, "switch.plug_relay")
+    second_relay = register_control(hass, plug, "switch.plug_second_relay")
+    config_switch = register_control(hass, plug, "switch.plug_led")
+    light = register_control(hass, bulb, "light.kitchen_bulb")
+    registry = er.async_get(hass)
+    registry.async_update_entity(config_switch, entity_category=EntityCategory.CONFIG)
+    for entity_id in (relay, second_relay, config_switch, light):
+        hass.states.async_set(entity_id, STATE_ON)
+
+    result = await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Kitchen", CONF_DEVICES: [plug, bulb]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    count = "sensor.kitchen_active_devices"
+    assert_value(hass, count, 2)
+    hass.states.async_set(relay, STATE_OFF)
+    assert_value(hass, count, 2)
+    hass.states.async_set(second_relay, STATE_OFF)
+    assert_value(hass, count, 1)
+    hass.states.async_set(light, STATE_UNAVAILABLE)
+    assert_value(hass, count, 0)
+
+    new_light = register_control(hass, bulb, "light.second_bulb_channel")
+    hass.states.async_set(new_light, STATE_ON)
+    await hass.async_block_till_done()
+    assert_value(hass, count, 1)
+    registry.async_update_entity(new_light, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert_value(hass, count, 0)
+
+    (group_id,) = entry.subentries
+    assert hass.config_entries.async_remove_subentry(entry, group_id)
+    await hass.async_block_till_done()
+    assert registry.async_get(count) is None
+
+
+async def test_active_devices_uses_per_member_power_thresholds(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Count power at or above the threshold and exclude the difference base."""
+    entry = await create_integration(hass)
+    base = register_meter_device(hass, "Base", "base_energy", "base_watts")
+    plug = register_meter_device(hass, "Outdoor plug", "outdoor_watts")
+    register_meter_device(hass, "Meter", "meter_watts", "meter_other_watts")
+    base_relay = register_control(hass, base, "switch.base_relay")
+    relay = register_control(hass, plug, "switch.outdoor_relay")
+    hass.states.async_set(base_relay, STATE_ON)
+    hass.states.async_set(relay, STATE_ON)
+    set_energy(hass, "sensor.base_energy", 15)
+    set_power(hass, "sensor.base_watts", 50)
+    set_power(hass, "sensor.outdoor_watts", 0.009, UnitOfPower.KILO_WATT)
+    set_power(hass, "sensor.meter_watts", 8)
+    set_power(hass, "sensor.meter_other_watts", 20)
+
+    data = {
+        CONF_NAME: "Remaining",
+        CONF_BASE_DEVICE: base,
+        CONF_DEVICES: [plug],
+        CONF_POWER_ENTITIES: ["sensor.outdoor_watts", "sensor.meter_watts"],
+    }
+    thresholds = [
+        {"entity_id": "sensor.outdoor_watts", "watts": 10},
+        {"entity_id": "sensor.meter_watts", "watts": 8},
+    ]
+    for invalid_threshold, error in (
+        (
+            {"entity_id": "sensor.base_watts", "watts": 10},
+            "threshold_requires_member_power",
+        ),
+        (
+            {"entity_id": "sensor.meter_other_watts", "watts": 10},
+            "duplicate_power_threshold",
+        ),
+    ):
+        result = await submit_group(
+            hass,
+            entry,
+            GROUP_DIFFERENCE,
+            data | {CONF_POWER_THRESHOLDS: [*thresholds, invalid_threshold]},
+        )
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {CONF_POWER_THRESHOLDS: error}
+
+    # Counting still works when the base only exposes a compatible energy sensor.
+    hass.states.async_remove("sensor.base_watts")
+    result = await submit_group(
+        hass, entry, GROUP_DIFFERENCE, data | {CONF_POWER_THRESHOLDS: thresholds}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert hass.states.get("sensor.remaining_power") is None
+    count = "sensor.remaining_active_devices"
+    assert_value(hass, count, 1)
+    set_power(hass, "sensor.outdoor_watts", 0.01, UnitOfPower.KILO_WATT)
+    assert_value(hass, count, 2)
+    set_power(hass, "sensor.meter_watts", STATE_UNAVAILABLE)
+    assert_value(hass, count, 1)
+    set_power(hass, "sensor.outdoor_watts", STATE_UNAVAILABLE)
+    assert_value(hass, count, 0)
+    set_power(hass, "sensor.outdoor_watts", 10)
+    assert_value(hass, count, 1)
+
+    registry = er.async_get(hass)
+    old_entity = "sensor.outdoor_watts"
+    new_entity = "sensor.renamed_outdoor_watts"
+    registry.async_update_entity(old_entity, new_entity_id=new_entity)
+    set_power(hass, new_entity, 10)
+    await hass.async_block_till_done()
+    assert_value(hass, count, 1)
+    set_power(hass, new_entity, 9.99)
+    assert_value(hass, count, 0)
+    set_power(hass, new_entity, 10)
+    assert_value(hass, count, 1)
+
+    (group_id,) = entry.subentries
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, GROUP_DIFFERENCE),
+        context={"source": "reconfigure", "subentry_id": group_id},
+    )
+    threshold_field = next(
+        marker
+        for marker in form["data_schema"].schema
+        if marker.schema == CONF_POWER_THRESHOLDS
+    )
+    assert threshold_field.description["suggested_value"] == [
+        {"entity_id": new_entity, "watts": 10},
+        thresholds[1],
+    ]
+    set_power(hass, new_entity, 5)
+    assert_value(hass, count, 0)
+    result = await manager.async_configure(
+        form["flow_id"],
+        data | {CONF_POWER_ENTITIES: [new_entity, "sensor.meter_watts"]},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+    assert_value(hass, count, 1)
+
+
 async def test_group_members_page(
     recorder_mock: Recorder,
     hass: HomeAssistant,
@@ -387,7 +543,10 @@ async def test_group_members_page(
     assert overview == {
         "group": {"id": group_device.id, "name": "Remaining"},
         "group_type": GROUP_DIFFERENCE,
-        "group_entities": {"energy": "sensor.remaining_energy"},
+        "group_entities": {
+            "energy": "sensor.remaining_energy",
+            "active_devices": "sensor.remaining_active_devices",
+        },
         "base": {"id": base, "name": "Main meter"},
         "members": [
             {"id": individual, "name": "Computer"},
@@ -421,6 +580,7 @@ async def test_group_members_page(
     assert (await ws.receive_json())["result"]["group_entities"] == {
         "energy": "sensor.remaining_energy",
         "deviation": deviation_id,
+        "active_devices": "sensor.remaining_active_devices",
     }
 
     readonly_ws = await hass_ws_client(access_token=hass_read_only_access_token)
@@ -511,6 +671,7 @@ async def test_group_members_live_source_issues(
         assert message["event"]["group_entities"] == {
             "energy": "sensor.total_energy",
             "power": "sensor.total_power",
+            "active_devices": "sensor.total_active_devices",
         }
         return {source["entity_id"]: source for source in message["event"]["sensors"]}
 
@@ -539,8 +700,11 @@ async def test_group_members_live_source_issues(
 async def test_existing_sum_group_gets_availability_switch(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
-    """Restore a legacy group's deviation and wait for fresh readings in strict mode."""
+    """Restore legacy group sensors and wait for fresh readings in strict mode."""
     entry = await create_integration(hass)
+    light_device = register_meter_device(hass, "Light", "light_energy", "light_power")
+    light = register_control(hass, light_device, "light.legacy_light")
+    hass.states.async_set(light, STATE_ON)
     set_energy(hass, "sensor.light_energy", 10)
     set_energy(hass, "sensor.plug_energy", 5)
     set_power(hass, "sensor.light_power", 100)
@@ -575,6 +739,7 @@ async def test_existing_sum_group_gets_availability_switch(
     state = hass.states.get(switch_id)
     assert state is not None and state.state == STATE_OFF
     assert_value(hass, deviation_id, -15)
+    assert_value(hass, "sensor.kitchen_active_devices", 1)
 
     set_power(hass, "sensor.plug_power", STATE_UNAVAILABLE)
     assert_value(hass, power_id, 100)

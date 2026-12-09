@@ -77,6 +77,12 @@ The **Limit kWh to three decimal places** switch is on by default and rounds kWh
 
 The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and in the members overview. It shows group energy minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
 
+### Active devices
+
+The **Active devices** sensor appears on the group device page and in the members overview. Each member counts once when at least one of its relays or lights is on. You can also add devices with a switch or light and no meter. A difference group's base device never counts.
+
+Under **Power thresholds**, you can choose a member's power sensor and set a threshold in watts when creating or editing a group. This replaces switch and light detection for that device. A threshold of 10 W counts the device starting at exactly 10 W. Missing readings and switch states contribute zero to the count.
+
 ### Edit or remove a group
 
 Go to **Settings → Devices & services → Electric Groups** and open the menu next to the group. You can edit or remove the group there. When editing, you can change the name and the selected devices and sensors. For a difference group, you can also choose a different base device.

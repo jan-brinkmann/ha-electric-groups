@@ -14,8 +14,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import (
+    ACTIVE_DEVICES,
     CONF_BASE_DEVICE,
-    CONF_DEVICES,
     CONF_SOURCES,
     DEVIATION,
     DOMAIN,
@@ -25,7 +25,7 @@ from .const import (
     MEMBERS_PANEL_PATH,
 )
 from .source_status import source_status_signal
-from .sources import SourceWeights
+from .sources import SourceWeights, member_device_ids
 
 if TYPE_CHECKING:
     from . import ElectricGroupsEntry
@@ -178,12 +178,9 @@ def _async_members(
         devices, entities, base_id, group.data[CONF_SOURCES][SensorDeviceClass.ENERGY]
     )
     sensors = _async_member_sensors(entities, entry, group)
-    member_ids = set(group.data.get(CONF_DEVICES, ()))
-    member_ids.update(
-        sensor["device_id"] for sensor in sensors if sensor["device_id"] is not None
+    member_ids = member_device_ids(
+        entities, group.data, is_difference=group.subentry_type == GROUP_DIFFERENCE
     )
-    if base is not None:
-        member_ids.discard(base.id)
     members = [
         _device_details(member)
         for device_id in member_ids - {device.id}
@@ -196,14 +193,17 @@ def _async_members(
         "unit_conversions": _UNIT_CONVERSIONS,
         "group_entities": {
             kind: entity_id
-            for kind in (*MEASUREMENTS, DEVIATION)
+            for kind in (*MEASUREMENTS, DEVIATION, ACTIVE_DEVICES)
             if (
                 entity_id := entities.async_get_entity_id(
                     "sensor", DOMAIN, f"{group.subentry_id}_{kind}"
                 )
             )
             is not None
-            and (kind != DEVIATION or not entities.entities[entity_id].disabled)
+            and (
+                kind not in (DEVIATION, ACTIVE_DEVICES)
+                or not entities.entities[entity_id].disabled
+            )
         },
         "base": _device_details(base) if base is not None else None,
         "members": sorted(

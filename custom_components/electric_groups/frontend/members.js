@@ -13,6 +13,7 @@ const measurementIcons = {
   energy: "mdi:lightning-bolt",
   power: "mdi:flash",
   deviation: "mdi:scale-balance",
+  active_devices: "mdi:power-plug",
 };
 
 const messages = {
@@ -33,7 +34,10 @@ const messages = {
     limitEnergyDecimals: "Limit kWh to three decimal places",
     energyNote: "Group energy is calculated from changes in the meter readings.",
     deviationNote: "Deviation is group energy minus the current meter readings combined according to their roles. It uses unrounded readings.",
-    measurements: { energy: "Energy", power: "Power", deviation: "Deviation" },
+    measurements: {
+      energy: "Energy", power: "Power", deviation: "Deviation",
+      active_devices: "Active devices",
+    },
     roles: {
       base: "Base reading",
       add: "Added",
@@ -64,7 +68,10 @@ const messages = {
     limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
     deviationNote: "Die Abweichung ist die Gruppenenergie abzüglich der nach Rolle verrechneten aktuellen Zählerstände. Die Berechnung verwendet ungerundete Werte.",
-    measurements: { energy: "Energie", power: "Leistung", deviation: "Abweichung" },
+    measurements: {
+      energy: "Energie", power: "Leistung", deviation: "Abweichung",
+      active_devices: "Eingeschaltete Geräte",
+    },
     roles: {
       base: "Basiswert",
       add: "Wird addiert",
@@ -675,7 +682,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Register a live reading cell with the conversion for its measurement. */
+  /** Register a live reading cell and any unit conversion for its value. */
   #appendReading(row, entityId, measurement, unavailable) {
     const cell = row.insertCell();
     cell.className = "reading";
@@ -683,7 +690,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#readings.push({ cell, entityId, conversion, unavailable });
   }
 
-  /** Apply new readings or reformat the displayed snapshot if states are omitted. */
+  /** Update readings and counts, or reformat the snapshot if states are omitted. */
   #updateReadings(states, previousStates) {
     for (const reading of this.#readings) {
       const { cell, entityId, conversion, unavailable } = reading;
@@ -691,7 +698,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       if (previousStates && previousStates[entityId] === state) continue;
       reading.state = state;
 
-      const ratio = conversion?.ratios[state?.attributes.unit_of_measurement];
+      const ratio = conversion ? conversion.ratios[state?.attributes.unit_of_measurement] : 1;
       const value = state?.state.trim() && Number(state.state) / ratio;
       if (!Number.isFinite(value)) {
         cell.textContent = unavailable;
@@ -699,7 +706,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       }
 
       let displayValue = plainNumber.format(value);
-      if (conversion.unit === "kWh" && this.#limitEnergyDecimals) {
+      if (conversion?.unit === "kWh" && this.#limitEnergyDecimals) {
         displayValue = roundedEnergyNumber.format(displayValue);
         if (displayValue === "-0") displayValue = "0";
       }
@@ -707,7 +714,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         // The converted reading has its own unit and precision.
         entity_id: "",
         state: displayValue,
-        attributes: { unit_of_measurement: conversion.unit },
+        attributes: conversion ? { unit_of_measurement: conversion.unit } : {},
       });
     }
   }

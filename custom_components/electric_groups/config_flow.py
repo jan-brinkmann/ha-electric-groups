@@ -1,6 +1,7 @@
 """Configure one Electric Groups integration and its group subentries."""
 
 from collections.abc import Mapping
+from math import isfinite
 from typing import Any, ClassVar
 
 import probatio as prob
@@ -14,13 +15,15 @@ from homeassistant.config_entries import (
     ConfigSubentryFlow,
     SubentryFlowResult,
 )
-from homeassistant.const import CONF_NAME
+from homeassistant.const import CONF_NAME, UnitOfPower
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     BooleanSelector,
     DeviceSelector,
     EntitySelector,
+    NumberSelector,
+    ObjectSelector,
     TextSelector,
 )
 
@@ -28,6 +31,7 @@ from .const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
     CONF_IMPORT_HISTORY,
+    CONF_POWER_THRESHOLDS,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
     CONF_SOURCES,
     DOMAIN,
@@ -37,11 +41,21 @@ from .const import (
     MEASUREMENTS,
     NAME,
 )
-from .sources import SourceWeights, device_sources, entity_reference, source_class
+from .sources import (
+    CONTROL_DOMAINS,
+    PowerThreshold,
+    SourceWeights,
+    device_controls,
+    device_sources,
+    entity_reference,
+    member_device_ids,
+    source_class,
+)
 
 SENSOR_FILTERS = [
     {"domain": "sensor", "device_class": device_class} for device_class in MEASUREMENTS
 ]
+POWER_FILTER = {"domain": "sensor", "device_class": SensorDeviceClass.POWER}
 
 
 class ElectricGroupsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -65,7 +79,7 @@ class ElectricGroupsConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class GroupFlow(ConfigSubentryFlow):
-    """Select devices and individual sensors for a group."""
+    """Select devices, meter sources, and optional per-device power thresholds."""
 
     group_type: ClassVar[str]
 
@@ -78,7 +92,7 @@ class GroupFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Change an existing group's name or members."""
+        """Change an existing group's name, members, or power thresholds."""
         return self._async_form(
             "reconfigure", user_input, self._get_reconfigure_subentry()
         )
@@ -90,7 +104,7 @@ class GroupFlow(ConfigSubentryFlow):
         user_input: dict[str, Any] | None,
         subentry: ConfigSubentry | None = None,
     ) -> SubentryFlowResult:
-        """Validate group selections and assign the availability default on creation."""
+        """Validate group selections and thresholds before saving the group."""
         errors: dict[str, str] = {}
         previous = subentry.data if subentry is not None else {}
         if user_input is not None:
@@ -104,6 +118,10 @@ class GroupFlow(ConfigSubentryFlow):
             if not data[CONF_NAME]:
                 errors[CONF_NAME] = "empty_name"
             sources = self._async_build_sources(data, errors)
+            data[CONF_SOURCES] = sources
+            data[CONF_POWER_THRESHOLDS] = self._async_power_thresholds(
+                data, user_input.get(CONF_POWER_THRESHOLDS, []), errors
+            )
             if subentry is None and data[CONF_IMPORT_HISTORY]:
                 if not sources[SensorDeviceClass.ENERGY]:
                     errors[CONF_IMPORT_HISTORY] = "history_requires_energy"
@@ -116,7 +134,6 @@ class GroupFlow(ConfigSubentryFlow):
             ):
                 errors["base"] = "cyclic_group"
             if not errors:
-                data[CONF_SOURCES] = sources
                 data[CONF_REQUIRE_ALL_SOURCES_DEFAULT] = (
                     subentry is None
                     or previous.get(CONF_REQUIRE_ALL_SOURCES_DEFAULT, False)
@@ -137,7 +154,7 @@ class GroupFlow(ConfigSubentryFlow):
 
     @callback
     def _async_schema(self, existing: Mapping[str, Any], creating: bool) -> prob.Schema:
-        """Render native device and entity pickers with current entity IDs."""
+        """Render the member and threshold selectors using current entity IDs."""
         registry = er.async_get(self.hass)
         suggested = dict(existing)
         for key in ENTITY_FIELDS:
@@ -148,6 +165,17 @@ class GroupFlow(ConfigSubentryFlow):
                     if (resolved := er.async_resolve_entity_id(registry, ref))
                     is not None
                 ]
+        if isinstance(thresholds := suggested.get(CONF_POWER_THRESHOLDS), Mapping):
+            suggested[CONF_POWER_THRESHOLDS] = [
+                {**threshold, "entity_id": entity_id}
+                for threshold in thresholds.values()
+                if (
+                    entity_id := er.async_resolve_entity_id(
+                        registry, threshold["entity_id"]
+                    )
+                )
+                is not None
+            ]
         schema = {prob.Required(CONF_NAME): TextSelector()}
         if self.group_type == GROUP_DIFFERENCE:
             schema[prob.Required(CONF_BASE_DEVICE)] = DeviceSelector(
@@ -159,7 +187,10 @@ class GroupFlow(ConfigSubentryFlow):
                 }
             )
         schema[prob.Optional(CONF_DEVICES)] = DeviceSelector(
-            {"entity": SENSOR_FILTERS, "multiple": True}
+            {
+                "entity": [*SENSOR_FILTERS, {"domain": list(CONTROL_DOMAINS)}],
+                "multiple": True,
+            }
         )
         for key, device_class in ENTITY_FIELDS.items():
             schema[prob.Optional(key)] = EntitySelector(
@@ -168,6 +199,26 @@ class GroupFlow(ConfigSubentryFlow):
                     "multiple": True,
                 }
             )
+        schema[prob.Optional(CONF_POWER_THRESHOLDS)] = ObjectSelector(
+            {
+                "multiple": True,
+                "translation_key": CONF_POWER_THRESHOLDS,
+                "label_field": "entity_id",
+                "description_field": "watts",
+                "fields": {
+                    "entity_id": {
+                        "required": True,
+                        "selector": EntitySelector({"filter": POWER_FILTER}),
+                    },
+                    "watts": {
+                        "required": True,
+                        "selector": NumberSelector(
+                            {"step": "any", "unit_of_measurement": UnitOfPower.WATT}
+                        ),
+                    },
+                },
+            }
+        )
         if creating:
             schema[prob.Optional(CONF_IMPORT_HISTORY, default=False)] = (
                 BooleanSelector()
@@ -203,10 +254,14 @@ class GroupFlow(ConfigSubentryFlow):
         registry = er.async_get(self.hass)
         members = {device_class: set() for device_class in MEASUREMENTS}
         base = {device_class: set() for device_class in MEASUREMENTS}
+        has_switchable_member = False
         for device_id in data[CONF_DEVICES]:
             resolved = device_sources(self.hass, device_id)
             if not any(resolved.values()):
-                errors[CONF_DEVICES] = "device_without_sensors"
+                if device_controls(registry, device_id):
+                    has_switchable_member = True
+                else:
+                    errors[CONF_DEVICES] = "device_without_sensors"
             for device_class, refs in resolved.items():
                 members[device_class].update(refs)
         for key, device_class in ENTITY_FIELDS.items():
@@ -219,6 +274,8 @@ class GroupFlow(ConfigSubentryFlow):
                     errors[key] = "invalid_sensor"
                 else:
                     members[device_class].add(ref)
+        if not any(members.values()) and not has_switchable_member:
+            errors["base"] = "select_members"
         member_weight = 1
         if self.group_type == GROUP_DIFFERENCE:
             member_weight = -1
@@ -229,14 +286,47 @@ class GroupFlow(ConfigSubentryFlow):
                 members[SensorDeviceClass.POWER].clear()
             if any(members[kind] & base[kind] for kind in MEASUREMENTS):
                 errors["base"] = "overlapping_base"
-        if not any(members.values()):
-            errors["base"] = "select_members"
 
         return {
             kind: dict.fromkeys(sorted(base[kind]), 1)
             | dict.fromkeys(sorted(members[kind]), member_weight)
             for kind in MEASUREMENTS
         }
+
+    @callback
+    def _async_power_thresholds(
+        self,
+        data: dict[str, Any],
+        choices: list[PowerThreshold],
+        errors: dict[str, str],
+    ) -> dict[str, PowerThreshold]:
+        """Validate one compatible power sensor and finite threshold per member."""
+        if not choices:
+            return {}
+        registry = er.async_get(self.hass)
+        members = member_device_ids(
+            registry, data, is_difference=self.group_type == GROUP_DIFFERENCE
+        )
+        thresholds: dict[str, PowerThreshold] = {}
+        for choice in choices:
+            entity = registry.async_get(choice["entity_id"])
+            watts = float(choice["watts"])
+            if (
+                entity is None
+                or (device_id := entity.device_id) is None
+                or device_id not in members
+                or source_class(self.hass, entity.entity_id) != SensorDeviceClass.POWER
+            ):
+                errors[CONF_POWER_THRESHOLDS] = "threshold_requires_member_power"
+                break
+            if device_id in thresholds:
+                errors[CONF_POWER_THRESHOLDS] = "duplicate_power_threshold"
+                break
+            if not isfinite(watts):
+                errors[CONF_POWER_THRESHOLDS] = "invalid_power_threshold"
+                break
+            thresholds[device_id] = {"entity_id": entity.id, "watts": watts}
+        return thresholds
 
     @callback
     def _async_has_cycle(

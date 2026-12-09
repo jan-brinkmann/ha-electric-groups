@@ -24,9 +24,11 @@
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
+            "power_thresholds": "Power thresholds",
             "import_history": "Import energy history"
           },
           "data_description": {
+            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states.",
             "import_history": "Combine the energy statistics already recorded for the selected members."
           }
         },
@@ -37,15 +39,22 @@
             "name": "Group name",
             "devices": "Devices",
             "energy_entities": "Energy sensors",
-            "power_entities": "Power sensors"
+            "power_entities": "Power sensors",
+            "power_thresholds": "Power thresholds"
+          },
+          "data_description": {
+            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states."
           }
         }
       },
       "error": {
         "cyclic_group": "This selection makes the group depend on itself.",
-        "device_without_sensors": "A selected device has no enabled, compatible energy or power sensor.",
+        "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
+        "threshold_requires_member_power": "Select an enabled, compatible power sensor on a group member.",
+        "duplicate_power_threshold": "Set at most one power threshold per device.",
+        "invalid_power_threshold": "Enter a finite threshold in watts.",
         "select_members": "Select at least one compatible member device or sensor.",
         "history_requires_energy": "The group needs at least one energy entity to import history.",
         "history_requires_recorder": "Set up Recorder before importing energy statistics."
@@ -66,10 +75,12 @@
             "devices": "Devices to subtract",
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
+            "power_thresholds": "Power thresholds",
             "base_device": "Base device",
             "import_history": "Import energy history"
           },
           "data_description": {
+            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states.",
             "import_history": "Combine the energy statistics already recorded for the selected members."
           }
         },
@@ -81,20 +92,35 @@
             "devices": "Devices to subtract",
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
+            "power_thresholds": "Power thresholds",
             "base_device": "Base device"
+          },
+          "data_description": {
+            "power_thresholds": "Choose a power sensor per device. The device counts as on at or above its threshold, which overrides its switch and light states."
           }
         }
       },
       "error": {
         "cyclic_group": "This selection makes the group depend on itself.",
-        "device_without_sensors": "A selected device has no enabled, compatible energy or power sensor.",
+        "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
-        "select_members": "Select at least one device or sensor whose readings the group can subtract.",
+        "threshold_requires_member_power": "Select an enabled, compatible power sensor on a device to subtract.",
+        "duplicate_power_threshold": "Set at most one power threshold per device.",
+        "invalid_power_threshold": "Enter a finite threshold in watts.",
+        "select_members": "Select at least one device or sensor as a group member.",
         "history_requires_energy": "The group needs at least one energy entity to import history.",
         "history_requires_recorder": "Set up Recorder before importing energy statistics.",
         "base_device_requires_one_energy_sensor": "The base device must have exactly one enabled, compatible energy sensor.",
         "overlapping_base": "A base sensor cannot also be a subtracted member."
+      }
+    }
+  },
+  "selector": {
+    "power_thresholds": {
+      "fields": {
+        "entity_id": { "name": "Power sensor" },
+        "watts": { "name": "On threshold" }
       }
     }
   },
@@ -125,6 +151,9 @@
       },
       "power": {
         "name": "Power"
+      },
+      "active_devices": {
+        "name": "Active devices"
       },
       "deviation": {
         "name": "Deviation"
