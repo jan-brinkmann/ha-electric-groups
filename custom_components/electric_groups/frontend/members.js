@@ -107,22 +107,29 @@ function convertedReading(state, conversion) {
   return Number.isFinite(value) ? value : undefined;
 }
 
-/** Normalize case and common delimiters for matching whole prefixes. */
-function normalizeSortName(name) {
-  return name.normalize().toLowerCase()
-    .replace(/[\s_:./\p{Dash_Punctuation}]+/gu, " ").trim();
+const namePartPattern = /[^\s_:./\p{Dash_Punctuation}]+/gu;
+
+/** Use the same normalized casing as the prefix parser and split on common delimiters. */
+function normalizedNameParts(name) {
+  return name.normalize().toLowerCase().toUpperCase().match(namePartPattern) ?? [];
 }
 
-/** Use the portion after any leading prefixes as the sort key. */
+/** Return the original name after any leading prefixes, preserving its punctuation. */
 function nameSortKey(name, prefixes) {
   if (!prefixes.length) return name;
-  const normalized = normalizeSortName(name);
-  let key = normalized;
-  let prefix;
-  while ((prefix = prefixes.find((candidate) => key.startsWith(candidate)))) {
-    key = key.slice(prefix.length);
+  const parts = normalizedNameParts(name);
+  let start = 0;
+  while (true) {
+    const prefix = prefixes.find((candidate) => (
+      start + candidate.length < parts.length &&
+      candidate.every((part, index) => part === parts[start + index])
+    ));
+    if (!prefix) break;
+    start += prefix.length;
   }
-  return key === normalized ? name : key;
+  if (!start) return name;
+  const originalParts = Array.from(name.matchAll(namePartPattern));
+  return name.slice(originalParts[start].index);
 }
 
 /** Display the group's devices, sensors, and live readings in sortable tables. */
@@ -500,22 +507,22 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const sections = members.map((device) => ({
       id: device.id, device, sensors: byDevice.get(device.id),
     }));
-    const inactive = [];
     for (const sensor of standalone) {
-      if (sensor.role === "inactive") {
-        inactive.push(sensor);
-      } else {
-        sections.push({ id: sensor.entity_id, sensors: [sensor] });
-      }
+      sections.push({ id: sensor.entity_id, sensors: [sensor] });
     }
-    const ordered = this.#orderedSections(sections, request, namePrefixes);
+    // Apply current prefix settings even if the displayed readings are paused.
+    const ordered = this.#orderedSections(
+      sections, request, request.group?.name_prefixes ?? namePrefixes,
+    );
     this.#appendSources(
       text.members,
       ordered.filter(({ device }) => device),
       text,
       standalone.length ? undefined : text.empty,
     );
-    const active = ordered.flatMap(({ device, sensors }) => device ? [] : sensors);
+    const orderedStandalone = ordered.flatMap(({ device, sensors }) => device ? [] : sensors);
+    const active = orderedStandalone.filter(({ role }) => role !== "inactive");
+    const inactive = orderedStandalone.filter(({ role }) => role === "inactive");
     if (active.length) this.#appendSources(text.sensors, [{ sensors: active }], text);
     if (inactive.length) {
       this.#appendSources(text.inactiveSensors, [{ sensors: inactive }], text);
@@ -645,7 +652,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #sortSections(sections, namePrefixes) {
     const byName = this.#sortBy === "name";
     const prefixes = byName && this.#ignoreNamePrefixes
-      ? namePrefixes.map(normalizeSortName).filter(Boolean).map((prefix) => `${prefix} `)
+      ? namePrefixes.map(normalizedNameParts).filter(({ length }) => length > 0)
         .sort((a, b) => b.length - a.length)
       : [];
     const collator = new Intl.Collator(this.#hass.locale.language, {

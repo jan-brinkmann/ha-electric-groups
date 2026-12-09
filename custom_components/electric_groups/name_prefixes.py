@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from unicodedata import normalize
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.singleton import singleton
@@ -10,16 +11,18 @@ from homeassistant.util.hass_dict import HassKey
 from .const import DOMAIN
 
 DATA_DEFAULT_NAME_PREFIXES = HassKey[tuple[str, ...]](f"{DOMAIN}.default_name_prefixes")
+SIGNAL_NAME_PREFIXES_CHANGED = f"{DOMAIN}_name_prefixes_changed"
 _DEFAULT_PREFIXES_FILE = Path(__file__).with_name("name_prefixes.txt")
 _LOGGER = logging.getLogger(__name__)
 
 
 def parse_name_prefixes(text: str) -> list[str]:
-    """Normalize comma- or line-separated prefixes and keep the first spelling."""
+    """Split prefixes on commas or lines and deduplicate by normalized casing."""
     unique_prefixes: dict[str, str] = {}
     for value in text.replace(",", "\n").splitlines():
         if prefix := " ".join(value.split()):
-            unique_prefixes.setdefault(prefix.casefold(), prefix)
+            key = normalize("NFC", prefix).lower().upper()
+            unique_prefixes.setdefault(key, prefix)
     return list(unique_prefixes.values())
 
 

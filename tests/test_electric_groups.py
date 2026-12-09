@@ -497,7 +497,7 @@ async def test_group_members_name_prefix_options(
     file_text: str | None,
     defaults: list[str],
 ) -> None:
-    """Share file defaults and custom lists, including empty ones, between groups."""
+    """Publish shared prefix defaults and edits to loaded groups without a reload."""
     prefix_file = tmp_path / "name_prefixes.txt"
     if file_text is not None:
         await hass.async_add_executor_job(prefix_file.write_text, file_text, "utf-8")
@@ -516,6 +516,27 @@ async def test_group_members_name_prefix_options(
         assert result["type"] is FlowResultType.CREATE_ENTRY
     runtime_data = entry.runtime_data
     ws = await hass_ws_client()
+    subscriptions: set[int] = set()
+    for group_id in entry.subentries:
+        await ws.send_json_auto_id(
+            {"type": f"{DOMAIN}/members", "group_id": group_id, "subscribe": True}
+        )
+        result = await ws.receive_json()
+        assert result["success"]
+        subscriptions.add(result["id"])
+        initial = await ws.receive_json()
+        assert initial["id"] == result["id"] and initial["type"] == "event"
+        assert initial["event"]["name_prefixes"] == defaults
+
+    async def assert_prefix_updates(expected: list[str]) -> None:
+        """Check that each open overview receives the new shared prefixes."""
+        updated_subscriptions = set()
+        for _ in subscriptions:
+            update = await ws.receive_json()
+            assert update["type"] == "event"
+            assert update["event"]["name_prefixes"] == expected
+            updated_subscriptions.add(update["id"])
+        assert updated_subscriptions == subscriptions
 
     async def assert_shared_prefixes(expected: list[str]) -> None:
         """Check every group's overview for the current integration setting."""
@@ -532,19 +553,25 @@ async def test_group_members_name_prefix_options(
     assert field.description["suggested_value"] == "\n".join(defaults)
     await assert_shared_prefixes(defaults)
     updated = await manager.async_configure(
-        form["flow_id"], {CONF_NAME_PREFIXES: " Eigener   Zähler, Shelly\nSHELLY\n\n"}
+        form["flow_id"],
+        {CONF_NAME_PREFIXES: " Eigener   Zähler, MQTT\nmqtt\nAußen, AUSSEN, AUẞEN\n\n"},
     )
     assert updated["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert entry.runtime_data is runtime_data
-    await assert_shared_prefixes(["Eigener Zähler", "Shelly"])
+    expected = ["Eigener Zähler", "MQTT", "Außen"]
+    await assert_prefix_updates(expected)
+    await assert_shared_prefixes(expected)
 
     form = await manager.async_init(entry.entry_id)
     (field,) = form["data_schema"].schema
-    assert field.description["suggested_value"] == "Eigener Zähler\nShelly"
+    assert field.description["suggested_value"] == "\n".join(expected)
     cleared = await manager.async_configure(form["flow_id"], {})
     assert cleared["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data is runtime_data
     assert entry.options[CONF_NAME_PREFIXES] == []
+    await assert_prefix_updates([])
     await assert_shared_prefixes([])
 
     form = await manager.async_init(entry.entry_id)

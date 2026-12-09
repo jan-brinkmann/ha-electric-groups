@@ -19,6 +19,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.setup import async_when_setup
 
 from .const import (
+    CONF_NAME_PREFIXES,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
     DEVIATION,
     DOMAIN,
@@ -28,6 +29,7 @@ from .const import (
 )
 from .energy import EnergyState
 from .members import async_register_members_panel
+from .name_prefixes import SIGNAL_NAME_PREFIXES_CHANGED
 from .source_status import SourceStatus, source_status_signal
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -175,15 +177,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) -> 
         await entry.runtime_data.async_save_availability()
 
     loaded_groups = [group.as_dict() for group in entry.subentries.values()]
+    name_prefixes = entry.options.get(CONF_NAME_PREFIXES)
 
-    async def async_groups_updated(
+    async def async_entry_updated(
         hass: HomeAssistant, entry: ElectricGroupsEntry
     ) -> None:
-        """Reload the meters when their configuration changes."""
+        """Publish prefix changes and reload meters after group edits."""
+        nonlocal name_prefixes
+        prefixes = entry.options.get(CONF_NAME_PREFIXES)
+        if prefixes != name_prefixes:
+            name_prefixes = prefixes
+            async_dispatcher_send(hass, SIGNAL_NAME_PREFIXES_CHANGED)
+
         if loaded_groups != [group.as_dict() for group in entry.subentries.values()]:
             hass.config_entries.async_schedule_reload(entry.entry_id)
 
-    entry.async_on_unload(entry.add_update_listener(async_groups_updated))
+    entry.async_on_unload(entry.add_update_listener(async_entry_updated))
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     return True
 
