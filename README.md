@@ -83,6 +83,14 @@ The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Ho
 
 The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and in the members overview. It shows group energy minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
 
+### Active devices
+
+The **Active devices** sensor appears on the group device page and in the members overview. Each member counts once when at least one of its relays or lights is on. You can also add devices with a switch or light and no meter. A difference group's base device never counts.
+
+Enable **Configure power thresholds** when creating or editing a group. The next step offers power sensors from devices selected as a whole and individually selected power entities assigned to group members. For a light with a conventional motion detector, you can use the upstream power meter to detect whether the light is on. A threshold of 10 W counts the device starting at exactly 10 W.
+
+The members overview marks devices with unknown on/off states. Each notice tells you whether detection needs to be configured or a power reading or switch state is currently unavailable. The sensor counts devices confirmed to be on.
+
 ### Edit or remove a group
 
 Go to **Settings → Devices & services → Electric Groups** and open the menu next to the group. You can edit or remove the group there. When editing, you can change the name and the selected devices and sensors. For a difference group, you can also choose a different base device.

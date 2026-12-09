@@ -38,9 +38,11 @@
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
+            "configure_power_thresholds": "Leistungsschwellen konfigurieren",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
+            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung.",
             "import_history": "Verrechnet die bereits aufgezeichneten Energiestatistiken der ausgewählten Mitglieder."
           }
         },
@@ -52,7 +54,18 @@
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
-            "rebuild_history": "Energiehistorie neu aufbauen"
+            "rebuild_history": "Energiehistorie neu aufbauen",
+            "configure_power_thresholds": "Leistungsschwellen konfigurieren"
+          },
+          "data_description": {
+            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung."
+          }
+        },
+        "power_thresholds": {
+          "title": "Einschaltzustand über Leistung bestimmen",
+          "description": "Wähle je Gerät einen Leistungssensor der Gruppe und eine Schwelle in Watt. Die Schwelle übernimmt für dieses Gerät die Einschalterkennung. Ab dem angegebenen Wert zählt es als eingeschaltet.",
+          "data": {
+            "power_thresholds": "Leistungsschwellen"
           }
         },
         "confirm_rebuild": {
@@ -66,9 +79,13 @@
       "error": {
         "confirm_history_rebuild": "Bestätige, dass die bestehende Energiehistorie gelöscht werden darf.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
-        "device_without_sensors": "Ein ausgewähltes Gerät hat keinen aktivierten, kompatiblen Energie- oder Leistungssensor.",
+        "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
+        "threshold_requires_member_power": "Wähle eine Leistungsentität aus der Gruppenauswahl.",
+        "no_threshold_sources": "Füge der Gruppe zuerst ein Gerät mit Leistungssensor oder eine Leistungsentität eines Mitglieds hinzu.",
+        "duplicate_power_threshold": "Lege höchstens eine Leistungsschwelle je Gerät fest.",
+        "invalid_power_threshold": "Gib eine endliche Schwelle in Watt ein.",
         "select_members": "Wähle mindestens ein kompatibles Gerät oder einen kompatiblen Sensor als Mitglied aus.",
         "history_requires_energy": "Für den Import muss die Gruppe mindestens eine Energieentität enthalten.",
         "history_requires_recorder": "Richte Recorder ein, bevor du Energiestatistiken importierst.",
@@ -94,10 +111,12 @@
             "devices": "Abzuziehende Geräte",
             "energy_entities": "Abzuziehende Energiesensoren",
             "power_entities": "Abzuziehende Leistungssensoren",
+            "configure_power_thresholds": "Leistungsschwellen konfigurieren",
             "base_device": "Basisgerät",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
+            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung.",
             "import_history": "Verrechnet die bereits aufgezeichneten Energiestatistiken der ausgewählten Mitglieder."
           }
         },
@@ -110,7 +129,18 @@
             "energy_entities": "Abzuziehende Energiesensoren",
             "power_entities": "Abzuziehende Leistungssensoren",
             "base_device": "Basisgerät",
-            "rebuild_history": "Energiehistorie neu aufbauen"
+            "rebuild_history": "Energiehistorie neu aufbauen",
+            "configure_power_thresholds": "Leistungsschwellen konfigurieren"
+          },
+          "data_description": {
+            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung."
+          }
+        },
+        "power_thresholds": {
+          "title": "Einschaltzustand über Leistung bestimmen",
+          "description": "Wähle je Gerät einen Leistungssensor der Gruppe und eine Schwelle in Watt. Die Schwelle übernimmt für dieses Gerät die Einschalterkennung. Ab dem angegebenen Wert zählt es als eingeschaltet.",
+          "data": {
+            "power_thresholds": "Leistungsschwellen"
           }
         },
         "confirm_rebuild": {
@@ -124,10 +154,14 @@
       "error": {
         "confirm_history_rebuild": "Bestätige, dass die bestehende Energiehistorie gelöscht werden darf.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
-        "device_without_sensors": "Ein ausgewähltes Gerät hat keinen aktivierten, kompatiblen Energie- oder Leistungssensor.",
+        "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
-        "select_members": "Wähle mindestens ein Gerät oder einen Sensor, dessen Messwerte die Gruppe abziehen kann.",
+        "threshold_requires_member_power": "Wähle eine Leistungsentität aus der Gruppenauswahl.",
+        "no_threshold_sources": "Füge der Gruppe zuerst ein Gerät mit Leistungssensor oder eine Leistungsentität eines Mitglieds hinzu.",
+        "duplicate_power_threshold": "Lege höchstens eine Leistungsschwelle je Gerät fest.",
+        "invalid_power_threshold": "Gib eine endliche Schwelle in Watt ein.",
+        "select_members": "Wähle mindestens ein Mitglied mit einer nutzbaren Messquelle, einem Schalter, einem Licht oder einer Leistungsschwelle.",
         "history_requires_energy": "Für den Import muss die Gruppe mindestens eine Energieentität enthalten.",
         "history_requires_recorder": "Richte Recorder ein, bevor du Energiestatistiken importierst.",
         "history_requires_recorded_sensor": "Aktiviere den Energiesensor der Gruppe und stelle sicher, dass Recorder ihn aufzeichnet.",
@@ -137,6 +171,14 @@
       "abort": {
         "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant.",
         "rebuild_group_changed": "Die Gruppe wurde zwischenzeitlich geändert. Öffne die Gruppeneinstellungen erneut."
+      }
+    }
+  },
+  "selector": {
+    "power_thresholds": {
+      "fields": {
+        "entity_id": { "name": "Leistungssensor" },
+        "watts": { "name": "Einschaltschwelle" }
       }
     }
   },
@@ -167,6 +209,12 @@
       },
       "power": {
         "name": "Leistung"
+      },
+      "active_devices": {
+        "name": "Eingeschaltete Geräte",
+        "state_attributes": {
+          "device_detection_issues": { "name": "Geräte mit unbekanntem Einschaltzustand" }
+        }
       },
       "deviation": {
         "name": "Abweichung"

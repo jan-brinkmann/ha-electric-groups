@@ -13,6 +13,7 @@ const measurementIcons = {
   energy: "mdi:lightning-bolt",
   power: "mdi:flash",
   deviation: "mdi:scale-balance",
+  active_devices: "mdi:power-plug",
 };
 
 const messages = {
@@ -41,7 +42,10 @@ const messages = {
     ignoreNamePrefixes: "Ignore name prefixes",
     energyNote: "Group energy is calculated from changes in the meter readings.",
     deviationNote: "Deviation is group energy minus the current meter readings combined according to their roles. It uses unrounded readings.",
-    measurements: { energy: "Energy", power: "Power", deviation: "Deviation" },
+    measurements: {
+      energy: "Energy", power: "Power", deviation: "Deviation",
+      active_devices: "Active devices",
+    },
     roles: {
       base: "Base reading",
       add: "Added",
@@ -49,6 +53,10 @@ const messages = {
       inactive: "Excluded from calculation",
     },
     issues: { missing: "Reading unavailable", pending: "Awaiting a meter report" },
+    detectionIssues: {
+      unconfigured: "On/off state unknown. Set a power threshold if this device measures power.",
+      unavailable: "On/off state unknown. A power reading or switch state is unavailable.",
+    },
     empty: "No members are available in Home Assistant.",
     loading: "Loading group members…",
     notFound: "This group is no longer available.",
@@ -80,7 +88,10 @@ const messages = {
     ignoreNamePrefixes: "Namenspräfixe ignorieren",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
     deviationNote: "Die Abweichung ist die Gruppenenergie abzüglich der nach Rolle verrechneten aktuellen Zählerstände. Die Berechnung verwendet ungerundete Werte.",
-    measurements: { energy: "Energie", power: "Leistung", deviation: "Abweichung" },
+    measurements: {
+      energy: "Energie", power: "Leistung", deviation: "Abweichung",
+      active_devices: "Eingeschaltete Geräte",
+    },
     roles: {
       base: "Basiswert",
       add: "Wird addiert",
@@ -91,6 +102,10 @@ const messages = {
       missing: "Messwert fehlt",
       pending: "Zählerstandsmeldung steht aus",
     },
+    detectionIssues: {
+      unconfigured: "Einschaltzustand unbekannt. Wenn das Gerät Leistung misst, kannst du in der Gruppe eine Leistungsschwelle festlegen.",
+      unavailable: "Einschaltzustand unbekannt. Messwert oder Schaltzustand fehlt.",
+    },
     empty: "In Home Assistant sind keine Gruppenmitglieder verfügbar.",
     loading: "Gruppenmitglieder werden geladen …",
     notFound: "Diese Gruppe ist nicht mehr verfügbar.",
@@ -99,9 +114,9 @@ const messages = {
   },
 };
 
-/** Convert a valid entity reading to the table's unit, or return undefined. */
+/** Return a finite reading in the table's unit, including unitless counts. */
 function convertedReading(state, conversion) {
-  const ratio = conversion?.ratios[state?.attributes.unit_of_measurement];
+  const ratio = conversion ? conversion.ratios[state?.attributes.unit_of_measurement] : 1;
   if (!ratio || !state?.state.trim()) return undefined;
   const value = Number(state.state) / ratio;
   return Number.isFinite(value) ? value : undefined;
@@ -142,6 +157,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #request;
   #unsubscribe;
   #readings = [];
+  #detectionWarnings = [];
+  #countEntityId;
   #displayedStates;
   #unitConversions;
   #autoRefresh;
@@ -241,6 +258,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         .reading { text-align: end; font-variant-numeric: tabular-nums; }
         .sensor-issue, .energy-note { color: var(--secondary-text-color); font-size: .875rem; }
         .sensor-issue { display: block; margin-block-start: .15rem; }
+        .sensor-issue[hidden] { display: none; }
         .reading-switches { display: flex; flex-wrap: wrap; column-gap: 1.5rem; }
         .sort-controls {
           display: flex;
@@ -427,6 +445,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   /** Announce the current status and offer a retry when a button label is provided. */
   #showStatus(text, retryLabel) {
     this.#readings = [];
+    this.#detectionWarnings = [];
+    this.#countEntityId = undefined;
     this.#tables = undefined;
     const status = document.createElement("p");
     status.setAttribute("role", "status");
@@ -461,6 +481,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#title.data = group.name;
     this.#tables.replaceChildren();
     this.#readings = [];
+    this.#detectionWarnings = [];
+    this.#countEntityId = groupEntities?.active_devices;
     this.#unitConversions = unitConversions;
 
     if (groupEntities && Object.keys(groupEntities).length) {
@@ -506,6 +528,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
     const sections = members.map((device) => ({
       id: device.id, device, sensors: byDevice.get(device.id),
+      showDetectionIssue: Boolean(this.#countEntityId),
     }));
     for (const sensor of standalone) {
       sections.push({ id: sensor.entity_id, sensors: [sensor] });
@@ -776,7 +799,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return table;
   }
 
-  /** Render sensor readings grouped by device or listed by entity name. */
+  /** Render sensor readings and reserve space for each member's detection notice. */
   #appendSources(title, sections, text, emptyText) {
     if (!sections.length && !emptyText) return;
 
@@ -789,7 +812,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       cell.colSpan = columns.length;
       cell.textContent = emptyText;
     }
-    for (const { device, sensors } of sections) {
+    for (const { device, sensors, showDetectionIssue } of sections) {
       const body = table.createTBody();
       body.className = device ? "device-sensors" : "standalone-sensors";
       if (device) {
@@ -797,6 +820,16 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         label.scope = "rowgroup";
         label.colSpan = columns.length;
         label.append(this.#deviceLink(device));
+        if (showDetectionIssue) {
+          const element = document.createElement("span");
+          element.className = "sensor-issue";
+          element.hidden = true;
+          element.setAttribute("role", "status");
+          label.append(element);
+          this.#detectionWarnings.push({
+            deviceId: device.id, element, messages: text.detectionIssues,
+          });
+        }
         body.insertRow().append(label);
       }
       for (const sensor of sensors) {
@@ -879,7 +912,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Register a live reading cell with the conversion for its measurement. */
+  /** Register a live reading cell and any unit conversion for its value. */
   #appendReading(row, entityId, measurement, unavailable) {
     const cell = row.insertCell();
     cell.className = "reading";
@@ -887,7 +920,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#readings.push({ cell, entityId, conversion, unavailable });
   }
 
-  /** Apply and remember new readings, or reformat the displayed snapshot. */
+  /** Update and remember readings and notices, or reformat the displayed snapshot. */
   #updateReadings(states, previousStates) {
     if (states) this.#displayedStates = states;
     for (const reading of this.#readings) {
@@ -903,7 +936,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       }
 
       let displayValue = plainNumber.format(value);
-      if (conversion.unit === "kWh" && this.#limitEnergyDecimals) {
+      if (conversion?.unit === "kWh" && this.#limitEnergyDecimals) {
         displayValue = roundedEnergyNumber.format(displayValue);
         if (displayValue === "-0") displayValue = "0";
       }
@@ -911,8 +944,23 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         // The converted reading has its own unit and precision.
         entity_id: "",
         state: displayValue,
-        attributes: { unit_of_measurement: conversion.unit },
+        attributes: conversion ? { unit_of_measurement: conversion.unit } : {},
       });
+    }
+    if (states) this.#updateDetectionWarnings(states, previousStates);
+  }
+
+  /** Show the count sensor's current detection issues next to the affected members. */
+  #updateDetectionWarnings(states, previousStates) {
+    const entityId = this.#countEntityId;
+    if (!entityId) return;
+    const state = states[entityId];
+    if (previousStates && previousStates[entityId] === state) return;
+    const issues = state?.attributes.device_detection_issues;
+    for (const { deviceId, element, messages } of this.#detectionWarnings) {
+      const message = messages[issues?.[deviceId]] ?? "";
+      element.textContent = message;
+      element.hidden = !message;
     }
   }
 }

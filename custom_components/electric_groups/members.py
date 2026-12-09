@@ -8,14 +8,14 @@ from homeassistant.components import panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import ConfigSubentry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import (
+    ACTIVE_DEVICES,
     CONF_BASE_DEVICE,
-    CONF_DEVICES,
     CONF_NAME_PREFIXES,
     CONF_SOURCES,
     DEVIATION,
@@ -31,7 +31,7 @@ from .name_prefixes import (
     async_load_default_name_prefixes,
 )
 from .source_status import source_status_signal
-from .sources import SourceWeights
+from .sources import SourceWeights, member_device_ids
 
 if TYPE_CHECKING:
     from . import ElectricGroupsEntry
@@ -185,12 +185,9 @@ def _async_members(
         devices, entities, base_id, group.data[CONF_SOURCES][SensorDeviceClass.ENERGY]
     )
     sensors = _async_member_sensors(entities, entry, group)
-    member_ids = set(group.data.get(CONF_DEVICES, ()))
-    member_ids.update(
-        sensor["device_id"] for sensor in sensors if sensor["device_id"] is not None
+    member_ids = member_device_ids(
+        entities, group.data, is_difference=group.subentry_type == GROUP_DIFFERENCE
     )
-    if base is not None:
-        member_ids.discard(base.id)
     members = [
         _device_details(member)
         for device_id in member_ids - {device.id}
@@ -206,14 +203,17 @@ def _async_members(
         ),
         "group_entities": {
             kind: entity_id
-            for kind in (*MEASUREMENTS, DEVIATION)
+            for kind in (*MEASUREMENTS, DEVIATION, ACTIVE_DEVICES)
             if (
                 entity_id := entities.async_get_entity_id(
                     "sensor", DOMAIN, f"{group.subentry_id}_{kind}"
                 )
             )
             is not None
-            and (kind != DEVIATION or not entities.entities[entity_id].disabled)
+            and (
+                kind not in (DEVIATION, ACTIVE_DEVICES)
+                or not entities.entities[entity_id].disabled
+            )
         },
         "base": _device_details(base) if base is not None else None,
         "members": sorted(
@@ -242,15 +242,29 @@ def _async_subscribe_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> None:
-    """Send a snapshot and publish source status or shared prefix changes."""
+    """Publish changes to source statuses, shared prefixes, or the count link."""
     group_id = group.subentry_id
+    entities = er.async_get(hass)
+    count_unique_id = f"{group_id}_{ACTIVE_DEVICES}"
 
     @callback
-    def send_members() -> None:
+    def send_members(
+        _event: Event[er.EventEntityRegistryUpdatedData] | None = None,
+    ) -> None:
         """Publish the current overview or signal that the group was removed."""
         current = entry.subentries.get(group_id)
         connection.send_event(
             msg_id, _async_members(hass, entry, current, device) if current else None
+        )
+
+    @callback
+    def count_link_changed(data: er.EventEntityRegistryUpdatedData) -> bool:
+        """Identify renames and enablement changes of this group's count entity."""
+        return (
+            data["action"] == "update"
+            and ("old_entity_id" in data or "disabled_by" in data["changes"])
+            and data["entity_id"]
+            == entities.async_get_entity_id("sensor", DOMAIN, count_unique_id)
         )
 
     disconnect = [
@@ -259,6 +273,13 @@ def _async_subscribe_members(
         )
         for kind in MEASUREMENTS
     ]
+    disconnect.append(
+        hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED,
+            send_members,
+            event_filter=count_link_changed,
+        )
+    )
     disconnect.append(
         async_dispatcher_connect(hass, SIGNAL_NAME_PREFIXES_CHANGED, send_members)
     )

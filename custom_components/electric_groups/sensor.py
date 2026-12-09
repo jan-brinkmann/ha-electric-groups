@@ -1,4 +1,4 @@
-"""Publish each virtual device's accumulated energy and instantaneous power."""
+"""Publish group energy, power, active-device counts, and diagnostics."""
 
 import logging
 from asyncio import Task, gather, shield
@@ -54,6 +54,7 @@ from . import (
     group_device_info,
     source_status_signal,
 )
+from .active_devices import GroupActiveDevicesSensor
 from .const import (
     ATTR_HISTORY_REBUILD_ID,
     CONF_HISTORY_REBUILD_ID,
@@ -88,7 +89,7 @@ async def async_setup_entry(
     entry: ElectricGroupsEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up measurements and their diagnostics for every virtual group device."""
+    """Set up measurements, the active-device count, and diagnostics for each group."""
     for group in entry.subentries.values():
         device_info = group_device_info(group)
         entities: list[SensorEntity] = [GroupEnergySensor(entry, group, device_info)]
@@ -114,6 +115,7 @@ async def async_setup_entry(
         entities.append(
             GroupEnergyDeviationSensor(group, device_info, entry.runtime_data)
         )
+        entities.append(GroupActiveDevicesSensor(group, device_info))
         async_add_entities(entities, config_subentry_id=group.subentry_id)
 
 
