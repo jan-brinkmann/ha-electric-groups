@@ -79,13 +79,19 @@ from pytest_homeassistant.typing import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
-from custom_components.electric_groups import ElectricGroupsEntry, interpolation, sensor
+from custom_components.electric_groups import (
+    ElectricGroupsEntry,
+    interpolation,
+    name_prefixes,
+    sensor,
+)
 from custom_components.electric_groups.const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
     CONF_ENERGY_ENTITIES,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
+    CONF_NAME_PREFIXES,
     CONF_POWER_ENTITIES,
     CONF_REBUILD_HISTORY,
     CONF_SOURCES,
@@ -402,6 +408,7 @@ async def test_group_members_page(
     command = {"type": f"{DOMAIN}/members", "group_id": group_id}
     await ws.send_json_auto_id(command)
     overview = (await ws.receive_json())["result"]
+    assert isinstance(overview.pop("name_prefixes"), list)
     sensors = overview.pop("sensors")
     conversions = overview.pop("unit_conversions")
     assert conversions["energy"]["unit"] == "kWh"
@@ -496,6 +503,106 @@ async def test_group_members_page(
     await hass.async_block_till_done()
     await ws.send_json_auto_id(command)
     assert (await ws.receive_json())["error"]["code"] == "not_found"
+
+
+@pytest.mark.parametrize(
+    ("file_text", "defaults"),
+    [
+        ("Shelly\n TRÅDFRI \nSHELLY\n", ["Shelly", "TRÅDFRI"]),
+        ("", []),
+        (None, []),
+    ],
+    ids=["populated-file", "empty-file", "missing-file"],
+)
+async def test_group_members_name_prefix_options(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    file_text: str | None,
+    defaults: list[str],
+) -> None:
+    """Publish shared prefix defaults and edits to loaded groups without a reload."""
+    prefix_file = tmp_path / "name_prefixes.txt"
+    if file_text is not None:
+        await hass.async_add_executor_job(prefix_file.write_text, file_text, "utf-8")
+    monkeypatch.setattr(name_prefixes, "_DEFAULT_PREFIXES_FILE", prefix_file)
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    entry = await create_integration(hass)
+    set_energy(hass, "sensor.meter", 1)
+    for name in ("Floor", "House"):
+        result = await submit_group(
+            hass,
+            entry,
+            GROUP_SUM,
+            {CONF_NAME: name, CONF_ENERGY_ENTITIES: ["sensor.meter"]},
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+    runtime_data = entry.runtime_data
+    ws = await hass_ws_client()
+    subscriptions: set[int] = set()
+    for group_id in entry.subentries:
+        await ws.send_json_auto_id(
+            {"type": f"{DOMAIN}/members", "group_id": group_id, "subscribe": True}
+        )
+        result = await ws.receive_json()
+        assert result["success"]
+        subscriptions.add(result["id"])
+        initial = await ws.receive_json()
+        assert initial["id"] == result["id"] and initial["type"] == "event"
+        assert initial["event"]["name_prefixes"] == defaults
+
+    async def assert_prefix_updates(expected: list[str]) -> None:
+        """Check that each open overview receives the new shared prefixes."""
+        updated_subscriptions = set()
+        for _ in subscriptions:
+            update = await ws.receive_json()
+            assert update["type"] == "event"
+            assert update["event"]["name_prefixes"] == expected
+            updated_subscriptions.add(update["id"])
+        assert updated_subscriptions == subscriptions
+
+    async def assert_shared_prefixes(expected: list[str]) -> None:
+        """Check every group's overview for the current integration setting."""
+        for group_id in entry.subentries:
+            await ws.send_json_auto_id(
+                {"type": f"{DOMAIN}/members", "group_id": group_id}
+            )
+            assert (await ws.receive_json())["result"]["name_prefixes"] == expected
+
+    manager = hass.config_entries.options
+    form = await manager.async_init(entry.entry_id)
+    assert form["type"] is FlowResultType.FORM
+    (field,) = form["data_schema"].schema
+    assert field.description["suggested_value"] == "\n".join(defaults)
+    await assert_shared_prefixes(defaults)
+    updated = await manager.async_configure(
+        form["flow_id"],
+        {CONF_NAME_PREFIXES: " Eigener   Zähler, MQTT\nmqtt\nAußen, AUSSEN, AUẞEN\n\n"},
+    )
+    assert updated["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data is runtime_data
+    expected = ["Eigener Zähler", "MQTT", "Außen"]
+    await assert_prefix_updates(expected)
+    await assert_shared_prefixes(expected)
+
+    form = await manager.async_init(entry.entry_id)
+    (field,) = form["data_schema"].schema
+    assert field.description["suggested_value"] == "\n".join(expected)
+    cleared = await manager.async_configure(form["flow_id"], {})
+    assert cleared["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.runtime_data is runtime_data
+    assert entry.options[CONF_NAME_PREFIXES] == []
+    await assert_prefix_updates([])
+    await assert_shared_prefixes([])
+
+    form = await manager.async_init(entry.entry_id)
+    (field,) = form["data_schema"].schema
+    assert field.description["suggested_value"] == ""
 
 
 async def test_group_members_live_source_issues(

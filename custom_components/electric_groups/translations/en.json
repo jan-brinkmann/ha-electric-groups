@@ -8,6 +8,20 @@
       }
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Members overview",
+        "description": "This prefix list applies to all groups. Turn on **Ignore name prefixes** in the members overview to sort by the rest of each name.",
+        "data": {
+          "name_prefixes": "Name prefixes"
+        },
+        "data_description": {
+          "name_prefixes": "Enter one prefix per line or separate them with commas. Leave the field blank to save an empty list."
+        }
+      }
+    }
+  },
   "config_subentries": {
     "sum": {
       "entry_type": "Electrical sum group",
