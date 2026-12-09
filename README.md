@@ -75,6 +75,12 @@ The **Update automatically** switch is on by default. Turn it off to freeze the 
 
 The **Limit kWh to three decimal places** switch is on by default and rounds kWh readings in these tables as needed, with ties rounded away from zero. Your browser remembers both settings.
 
+Use **Sort members by** to sort devices and standalone sensors by name, power, or energy. Power and energy sort highest first using the sum of each device's available readings that contribute to the group for that measurement. The base device in a difference group appears above the other members. The page sorts on load, when you choose a sort order, or when you select **Sort again**. Automatic updates refresh readings and notices while keeping the order in place. If updates are paused, sorting uses the readings you see.
+
+Turn on **Ignore name prefixes** to sort `MQTT Bathroom` under B (for Bathroom). The switch is off by default. Your browser remembers the switch and sort order for your user. Edit the shared **Name prefixes** list under **Settings → Devices & services → Electric Groups → Configure**. Enter prefixes on separate lines or separate them with commas.
+
+The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Home Assistant reads changes to this file the next time it starts. An empty or missing file gives you an empty default list. You can enter your own prefixes or save an empty list in the configuration dialog.
+
 The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and in the members overview. It shows group energy minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
 
 ### Active devices
@@ -89,7 +95,11 @@ The members overview marks devices with unknown on/off states. Each notice tells
 
 Go to **Settings → Devices & services → Electric Groups** and open the menu next to the group. You can edit or remove the group there. When editing, you can change the name and the selected devices and sensors. For a difference group, you can also choose a different base device.
 
-If a device you selected as a member gains compatible sensors, save the group again to include them. Saving keeps the group's accumulated consumption. The first reading from a newly added meter sets its starting point for future calculations.
+If a device you selected as a member gains compatible sensors, save the group again to include them. Leave **Rebuild energy history** off to continue from the group's current accumulated consumption. The first reading from a newly added meter then sets its starting point for future calculations.
+
+### Rebuild energy history
+
+When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing energy history. The integration replaces the group energy sensor's history and its short-term and long-term statistics with readings recalculated from the recorded energy statistics of the selected sources. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
 
 ## Energy and power
 

@@ -75,6 +75,12 @@ Der Schalter **Automatisch aktualisieren** ist standardmäßig aktiv. Schalte ih
 
 Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich beide Einstellungen.
 
+Unter **Mitglieder sortieren nach** kannst du Geräte und Sensoren ohne Gerät nach Name, Leistung oder Energieverbrauch sortieren. Bei Leistung und Energie stehen die höchsten verfügbaren Werte zuerst. Pro Gerät zählt die Summe seiner verfügbaren Messwerte, die für diese Messgröße in die Gruppe eingehen. Bei einer Differenzgruppe steht das Basisgerät vor den übrigen Mitgliedern. Die Reihenfolge wird beim Laden, bei der Auswahl einer Sortierung oder über **Erneut sortieren** festgelegt. Automatische Aktualisierungen ändern nur die angezeigten Werte und Hinweise. Bei pausierter Aktualisierung verwendet die Sortierung die angezeigten Werte.
+
+Mit **Namenspräfixe ignorieren** wird `MQTT Badezimmer` unter B (für Badezimmer) einsortiert. Der Schalter ist standardmäßig aus. Der Browser merkt sich die Sortierwahl und den Schalter für deinen Benutzer. Unter **Einstellungen → Geräte & Dienste → Electric Groups → Konfigurieren** kannst du die gemeinsame Liste **Namenspräfixe** für alle Gruppen bearbeiten. Gib die Präfixe zeilenweise oder durch Kommas getrennt ein.
+
+Die Vorgaben stehen in `custom_components/electric_groups/name_prefixes.txt`. Home Assistant liest Änderungen an dieser Datei beim nächsten Start ein. Bei einer leeren oder fehlenden Datei ist die Vorgabe leer. Du kannst im Konfigurationsdialog eigene Präfixe eintragen oder eine leere Liste speichern.
+
 Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und in der Mitgliederübersicht. Er zeigt die Gruppenenergie abzüglich der aktuellen Zählerstände in kWh. Bei einer Summengruppe werden die Zählerstände addiert. Bei einer Differenzgruppe werden die Mitglieder vom Basiswert abgezogen. Die Berechnung verwendet ungerundete Werte. Fehlt der Gruppenwert oder ein benötigter Zählerstand, ist die Abweichung nicht verfügbar.
 
 ### Eingeschaltete Geräte
@@ -89,7 +95,11 @@ Die Mitgliederübersicht markiert Geräte mit unbekanntem Einschaltzustand. Der 
 
 Öffne unter **Einstellungen → Geräte & Dienste → Electric Groups** das Menü neben der Gruppe. Dort kannst du die Gruppe bearbeiten oder entfernen. Beim Bearbeiten kannst du den Namen und die Auswahl der Geräte und Sensoren ändern. Bei einer Differenzgruppe kannst du auch ein anderes Basisgerät wählen.
 
-Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, speichere die Gruppe erneut, um diese Sensoren einzubeziehen. Beim Speichern bleibt der bisherige Gruppenverbrauch erhalten. Der erste Messwert eines neu hinzugefügten Zählers dient als Ausgangspunkt für die weitere Berechnung.
+Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, speichere die Gruppe erneut, um diese Sensoren einzubeziehen. Lass die Option **Energiehistorie neu aufbauen** deaktiviert, wenn die Gruppe ab dem bisherigen Verbrauch weiterrechnen soll. Der erste Messwert eines neu hinzugefügten Zählers dient dann als Ausgangspunkt für die weitere Berechnung.
+
+### Energiehistorie neu aufbauen
+
+Aktiviere beim Bearbeiten einer Summen- oder Differenzgruppe **Energiehistorie neu aufbauen**. Das geht auch beim Hinzufügen oder Entfernen von Mitgliedern. Bestätige im anschließenden Dialog das Löschen der bisherigen Energiehistorie. Die Integration ersetzt den Verlauf und die Kurz- und Langzeitstatistiken des Gruppen-Energiesensors durch neu berechnete Werte aus den aufgezeichneten Energiestatistiken der gewählten Quellen. Daraus berechnet sie auch den Startwert für die laufende Verbrauchserfassung. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.
 
 ## Energie und Leistung
 

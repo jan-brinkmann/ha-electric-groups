@@ -32,6 +32,14 @@ const messages = {
     unavailable: "Unavailable",
     autoRefresh: "Update automatically",
     limitEnergyDecimals: "Limit kWh to three decimal places",
+    sortBy: "Sort members by",
+    sortOptions: {
+      name: "Name (A–Z)",
+      power: "Power (highest first)",
+      energy: "Energy (highest first)",
+    },
+    sortAgain: "Sort again",
+    ignoreNamePrefixes: "Ignore name prefixes",
     energyNote: "Group energy is calculated from changes in the meter readings.",
     deviationNote: "Deviation is group energy minus the current meter readings combined according to their roles. It uses unrounded readings.",
     measurements: {
@@ -70,6 +78,14 @@ const messages = {
     unavailable: "Nicht verfügbar",
     autoRefresh: "Automatisch aktualisieren",
     limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
+    sortBy: "Mitglieder sortieren nach",
+    sortOptions: {
+      name: "Name (A–Z)",
+      power: "Leistung (höchste zuerst)",
+      energy: "Energieverbrauch (höchster zuerst)",
+    },
+    sortAgain: "Erneut sortieren",
+    ignoreNamePrefixes: "Namenspräfixe ignorieren",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
     deviationNote: "Die Abweichung ist die Gruppenenergie abzüglich der nach Rolle verrechneten aktuellen Zählerstände. Die Berechnung verwendet ungerundete Werte.",
     measurements: {
@@ -98,9 +114,44 @@ const messages = {
   },
 };
 
-/** Display the group's configured devices, sensors, and live readings in tables. */
+/** Return a finite reading in the table's unit, including unitless counts. */
+function convertedReading(state, conversion) {
+  const ratio = conversion ? conversion.ratios[state?.attributes.unit_of_measurement] : 1;
+  if (!ratio || !state?.state.trim()) return undefined;
+  const value = Number(state.state) / ratio;
+  return Number.isFinite(value) ? value : undefined;
+}
+
+const namePartPattern = /[^\s_:./\p{Dash_Punctuation}]+/gu;
+
+/** Use the same normalized casing as the prefix parser and split on common delimiters. */
+function normalizedNameParts(name) {
+  return name.normalize().toLowerCase().toUpperCase().match(namePartPattern) ?? [];
+}
+
+/** Return the original name after any leading prefixes, preserving its punctuation. */
+function nameSortKey(name, prefixes) {
+  if (!prefixes.length) return name;
+  const parts = normalizedNameParts(name);
+  let start = 0;
+  while (true) {
+    const prefix = prefixes.find((candidate) => (
+      start + candidate.length < parts.length &&
+      candidate.every((part, index) => part === parts[start + index])
+    ));
+    if (!prefix) break;
+    start += prefix.length;
+  }
+  if (!start) return name;
+  const originalParts = Array.from(name.matchAll(namePartPattern));
+  return name.slice(originalParts[start].index);
+}
+
+/** Display the group's devices, sensors, and live readings in sortable tables. */
 class ElectricGroupsMembersPanel extends HTMLElement {
   #main;
+  #title;
+  #tables;
   #hass;
   #groupId;
   #request;
@@ -108,9 +159,12 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #readings = [];
   #detectionWarnings = [];
   #countEntityId;
+  #displayedStates;
   #unitConversions;
   #autoRefresh;
   #limitEnergyDecimals;
+  #sortBy;
+  #ignoreNamePrefixes;
 
   /** Create the panel content and its theme-aware styles. */
   constructor() {
@@ -206,6 +260,24 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         .sensor-issue { display: block; margin-block-start: .15rem; }
         .sensor-issue[hidden] { display: none; }
         .reading-switches { display: flex; flex-wrap: wrap; column-gap: 1.5rem; }
+        .sort-controls {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: .25rem 1rem;
+          margin-block-start: .5rem;
+        }
+        .sort-by { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+        .sort-by select {
+          max-inline-size: 100%;
+          padding: .4rem .5rem;
+          border: 1px solid var(--divider-color, var(--secondary-text-color));
+          border-radius: .35rem;
+          background: var(--card-background-color, var(--primary-background-color));
+          color: inherit;
+          font: inherit;
+        }
+        .sort-controls > button { min-block-size: 2.5rem; }
         .reading-switch {
           display: inline-flex;
           align-items: center;
@@ -363,7 +435,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const { group, text } = request;
     request.displayedGroup = group;
     if (group) {
-      this.#showMembers(group, text);
+      this.#displayedStates = this.#hass.states;
+      this.#showMembers(request);
     } else {
       this.#showStatus(text.notFound);
     }
@@ -374,6 +447,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#readings = [];
     this.#detectionWarnings = [];
     this.#countEntityId = undefined;
+    this.#tables = undefined;
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     status.textContent = text;
@@ -390,51 +464,26 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render the page header with navigation, the group title, and linked readings below. */
-  #showMembers(
-    {
+  /** Render readings in the chosen order and keep the overview controls mounted. */
+  #showMembers(request) {
+    const { text } = request;
+    const {
       group,
       group_type: groupType,
       group_entities: groupEntities,
       unit_conversions: unitConversions,
+      name_prefixes: namePrefixes,
       base,
       members,
       sensors,
-    },
-    text,
-  ) {
-    const focusedSwitch = this.shadowRoot.activeElement?.name;
-    const header = document.createElement("header");
-    header.className = "page-header";
-    const back = document.createElement("button");
-    back.type = "button";
-    back.className = "back-button";
-    back.setAttribute("aria-label", text.back);
-    back.title = text.back;
-    back.append(this.#icon("mdi:arrow-left"));
-    back.addEventListener("click", () => window.history.back());
-    const title = document.createElement("div");
-    const integrationName = document.createElement("div");
-    integrationName.className = "integration-name";
-    integrationName.textContent = "Electric Groups";
-    const heading = document.createElement("h1");
-    heading.textContent = group.name;
-    if (groupType === "sum" || groupType === "difference") {
-      const symbol = document.createElement("span");
-      symbol.className = "group-symbol";
-      symbol.dataset.groupType = groupType;
-      symbol.setAttribute("role", "img");
-      symbol.setAttribute("aria-label", text.groupTypes[groupType]);
-      heading.append(symbol);
-    }
-    title.append(integrationName, heading);
-    header.append(back, title);
-    this.#main.replaceChildren(header);
+    } = request.displayedGroup;
+    if (!this.#tables) this.#appendOverviewHeader(groupType, text);
+    this.#title.data = group.name;
+    this.#tables.replaceChildren();
     this.#readings = [];
     this.#detectionWarnings = [];
     this.#countEntityId = groupEntities?.active_devices;
     this.#unitConversions = unitConversions;
-    this.#appendReadingSwitches(text);
 
     if (groupEntities && Object.keys(groupEntities).length) {
       const table = this.#appendTable(
@@ -461,7 +510,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           groupEntities.energy && text.energyNote,
           groupEntities.deviation && text.deviationNote,
         ].filter(Boolean).join(" ");
-        this.#main.append(note);
+        this.#tables.append(note);
       }
     }
 
@@ -477,26 +526,66 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         text.base, [{ device: base, sensors: byDevice.get(base.id) }], text,
       );
     }
+    const sections = members.map((device) => ({
+      id: device.id, device, sensors: byDevice.get(device.id),
+      showDetectionIssue: Boolean(this.#countEntityId),
+    }));
+    for (const sensor of standalone) {
+      sections.push({ id: sensor.entity_id, sensors: [sensor] });
+    }
+    // Apply current prefix settings even if the displayed readings are paused.
+    const ordered = this.#orderedSections(
+      sections, request, request.group?.name_prefixes ?? namePrefixes,
+    );
     this.#appendSources(
       text.members,
-      members.map((device) => ({
-        device,
-        sensors: byDevice.get(device.id),
-        showDetectionIssue: Boolean(this.#countEntityId),
-      })),
+      ordered.filter(({ device }) => device),
       text,
       standalone.length ? undefined : text.empty,
     );
-    const active = standalone.filter(({ role }) => role !== "inactive");
-    const inactive = standalone.filter(({ role }) => role === "inactive");
+    const orderedStandalone = ordered.flatMap(({ device, sensors }) => device ? [] : sensors);
+    const active = orderedStandalone.filter(({ role }) => role !== "inactive");
+    const inactive = orderedStandalone.filter(({ role }) => role === "inactive");
     if (active.length) this.#appendSources(text.sensors, [{ sensors: active }], text);
     if (inactive.length) {
       this.#appendSources(text.inactiveSensors, [{ sensors: inactive }], text);
     }
-    this.#updateReadings(this.#hass.states);
-    if (focusedSwitch) {
-      this.#main.querySelector(`.reading-switch[name="${focusedSwitch}"]`)?.focus();
+    this.#updateReadings(this.#displayedStates);
+  }
+
+  /** Mount the navigation and controls for the current group page. */
+  #appendOverviewHeader(groupType, text) {
+    const header = document.createElement("header");
+    header.className = "page-header";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "back-button";
+    back.setAttribute("aria-label", text.back);
+    back.title = text.back;
+    back.append(this.#icon("mdi:arrow-left"));
+    back.addEventListener("click", () => window.history.back());
+    const title = document.createElement("div");
+    const integrationName = document.createElement("div");
+    integrationName.className = "integration-name";
+    integrationName.textContent = "Electric Groups";
+    const heading = document.createElement("h1");
+    this.#title = document.createTextNode("");
+    heading.append(this.#title);
+    if (groupType === "sum" || groupType === "difference") {
+      const symbol = document.createElement("span");
+      symbol.className = "group-symbol";
+      symbol.dataset.groupType = groupType;
+      symbol.setAttribute("role", "img");
+      symbol.setAttribute("aria-label", text.groupTypes[groupType]);
+      heading.append(symbol);
     }
+    title.append(integrationName, heading);
+    header.append(back, title);
+    this.#main.replaceChildren(header);
+    this.#appendReadingSwitches(text);
+    this.#appendSortControls(text);
+    this.#tables = document.createElement("div");
+    this.#main.append(this.#tables);
   }
 
   /** Add the live update and precision controls above the reading tables. */
@@ -520,6 +609,109 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#main.append(switches);
   }
 
+  /** Add the sort selector, reapply button, and opt-in switch for name prefixes. */
+  #appendSortControls(text) {
+    const controls = document.createElement("div");
+    controls.className = "sort-controls";
+    const label = document.createElement("label");
+    label.className = "sort-by";
+    const select = document.createElement("select");
+    const savedSort = this.#sortBy ?? this.#readPreference("sort_by");
+    this.#sortBy = Object.hasOwn(text.sortOptions, savedSort) ? savedSort : "name";
+    for (const [value, name] of Object.entries(text.sortOptions)) {
+      select.add(new Option(name, value));
+    }
+    select.value = this.#sortBy;
+    select.addEventListener("change", () => {
+      this.#sortBy = select.value;
+      this.#savePreference("sort_by", select.value);
+      this.#resortMembers();
+    });
+    label.append(text.sortBy, select);
+
+    const sortAgain = document.createElement("button");
+    sortAgain.type = "button";
+    sortAgain.textContent = text.sortAgain;
+    sortAgain.addEventListener("click", () => this.#resortMembers());
+    controls.append(label, sortAgain);
+    this.#ignoreNamePrefixes = this.#appendSwitch(
+      controls, text.ignoreNamePrefixes, "ignore_name_prefixes", this.#ignoreNamePrefixes,
+      (checked) => {
+        this.#ignoreNamePrefixes = checked;
+        if (this.#sortBy === "name") this.#resortMembers();
+      },
+      false,
+    );
+    this.#main.append(controls);
+  }
+
+  /** Reorder the members using the readings currently shown on the page. */
+  #resortMembers() {
+    const request = this.#request;
+    request.memberOrder = undefined;
+    this.#showMembers(request);
+  }
+
+  /** Reuse the current order on live updates and append any newly seen members. */
+  #orderedSections(sections, request, namePrefixes = []) {
+    let ordered = [];
+    if (request.memberOrder) {
+      const byId = new Map(sections.map((section) => [section.id, section]));
+      for (const id of request.memberOrder) {
+        if (byId.has(id)) {
+          ordered.push(byId.get(id));
+          byId.delete(id);
+        }
+      }
+      ordered = ordered.concat(Array.from(byId.values()));
+    } else {
+      ordered = this.#sortSections(sections, namePrefixes);
+    }
+    request.memberOrder = ordered.map(({ id }) => id);
+    return ordered;
+  }
+
+  /** Rank by name or by descending converted reading, with missing readings last. */
+  #sortSections(sections, namePrefixes) {
+    const byName = this.#sortBy === "name";
+    const prefixes = byName && this.#ignoreNamePrefixes
+      ? namePrefixes.map(normalizedNameParts).filter(({ length }) => length > 0)
+        .sort((a, b) => b.length - a.length)
+      : [];
+    const collator = new Intl.Collator(this.#hass.locale.language, {
+      numeric: true, sensitivity: "base",
+    });
+    const ranked = sections.map((section) => {
+      const name = section.device?.name ?? this.#sensorName(section.sensors[0]);
+      return {
+        section,
+        name,
+        key: nameSortKey(name, prefixes),
+        value: byName ? undefined : this.#sortReading(section.sensors),
+      };
+    });
+    ranked.sort((a, b) => {
+      if (a.value !== b.value) {
+        return (b.value ?? -Infinity) - (a.value ?? -Infinity);
+      }
+      return collator.compare(a.key, b.key) || collator.compare(a.name, b.name)
+        || a.section.id.localeCompare(b.section.id);
+    });
+    return ranked.map(({ section }) => section);
+  }
+
+  /** Sum available readings of the selected measurement that contribute to the group. */
+  #sortReading(sensors) {
+    const conversion = this.#unitConversions?.[this.#sortBy];
+    let total;
+    for (const { entity_id: entityId, measurement, role } of sensors) {
+      if (measurement !== this.#sortBy || role === "inactive") continue;
+      const value = convertedReading(this.#displayedStates[entityId], conversion);
+      if (value !== undefined) total = (total ?? 0) + value;
+    }
+    return Number.isFinite(total) ? total : undefined;
+  }
+
   /** Apply any overview and entity state changes received while updates were paused. */
   #resumeUpdates() {
     const request = this.#request;
@@ -531,17 +723,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   }
 
   /** Append a switch, return its initial state, and persist changes for this browser user. */
-  #appendSwitch(container, label, setting, checked, onChange) {
-    const userId = this.#hass.user?.id ?? "default";
-    const storageKey = `electric_groups.members.${setting}.${userId}`;
-    if (checked === undefined) {
-      try {
-        checked = localStorage.getItem(storageKey) !== "false";
-      } catch {
-        checked = true;
-      }
-    }
-
+  #appendSwitch(container, label, setting, checked, onChange, defaultChecked = true) {
+    checked ??= (this.#readPreference(setting) ?? String(defaultChecked)) === "true";
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "reading-switch";
@@ -554,15 +737,34 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     toggle.addEventListener("click", () => {
       checked = !checked;
       toggle.setAttribute("aria-checked", String(checked));
-      try {
-        localStorage.setItem(storageKey, String(checked));
-      } catch {
-        // The current panel keeps the selection when storage is unavailable.
-      }
+      this.#savePreference(setting, String(checked));
       onChange(checked);
     });
     container.append(toggle);
     return checked;
+  }
+
+  /** Scope a browser preference to the signed-in Home Assistant user. */
+  #preferenceKey(setting) {
+    return `electric_groups.members.${setting}.${this.#hass.user?.id ?? "default"}`;
+  }
+
+  /** Read a stored browser preference, returning null when it is unavailable. */
+  #readPreference(setting) {
+    try {
+      return localStorage.getItem(this.#preferenceKey(setting));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Save a browser preference when local storage is available. */
+  #savePreference(setting, value) {
+    try {
+      localStorage.setItem(this.#preferenceKey(setting), value);
+    } catch {
+      // The current panel keeps the selection when storage is unavailable.
+    }
   }
 
   /** Append a titled card, reserving calculation space even in the group readings table. */
@@ -593,7 +795,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     if (columns.length === 2) headers.insertCell().setAttribute("aria-hidden", "true");
     container.append(table);
     card.append(heading, container);
-    this.#main.append(card);
+    this.#tables.append(card);
     return table;
   }
 
@@ -678,18 +880,17 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return entity;
   }
 
+  /** Use the displayed snapshot's entity name with registry and ID fallbacks. */
+  #sensorName({ entity_id: entityId, name }) {
+    return this.#displayedStates[entityId]?.attributes.friendly_name || name || entityId;
+  }
+
   /** Label device sensors by measurement and standalone sensors by entity name. */
-  #appendSensor(
-    row,
-    { entity_id: entityId, name, registered, measurement, role, issue },
-    text,
-    showEntityNames,
-  ) {
-    const state = this.#hass.states[entityId];
+  #appendSensor(row, sensor, text, showEntityNames) {
+    const { entity_id: entityId, registered, measurement, role, issue } = sensor;
+    const state = this.#displayedStates[entityId];
     const measurementName = text.measurements[measurement];
-    const label = showEntityNames
-      ? state?.attributes.friendly_name || name || entityId
-      : measurementName;
+    const label = showEntityNames ? this.#sensorName(sensor) : measurementName;
     const header = this.#appendEntityHeader(
       row, entityId, measurement, label, Boolean(state || registered),
     );
@@ -719,17 +920,17 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#readings.push({ cell, entityId, conversion, unavailable });
   }
 
-  /** Update readings and member notices, or reformat the paused snapshot. */
+  /** Update and remember readings and notices, or reformat the displayed snapshot. */
   #updateReadings(states, previousStates) {
+    if (states) this.#displayedStates = states;
     for (const reading of this.#readings) {
       const { cell, entityId, conversion, unavailable } = reading;
       const state = states ? states[entityId] : reading.state;
       if (previousStates && previousStates[entityId] === state) continue;
       reading.state = state;
 
-      const ratio = conversion ? conversion.ratios[state?.attributes.unit_of_measurement] : 1;
-      const value = state?.state.trim() && Number(state.state) / ratio;
-      if (!Number.isFinite(value)) {
+      const value = convertedReading(state, conversion);
+      if (value === undefined) {
         cell.textContent = unavailable;
         continue;
       }

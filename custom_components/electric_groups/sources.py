@@ -21,6 +21,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ATTR_HISTORY_REBUILD_ID,
     CONF_BASE_DEVICE,
     CONF_DEVICES,
     CONF_POWER_ENTITIES,
@@ -44,10 +45,11 @@ class PowerThreshold(TypedDict):
 
 @dataclass(frozen=True)
 class Reading:
-    """A meter value in the group unit and its optional reset timestamp."""
+    """A normalized meter value with its optional reset and rebuild markers."""
 
     value: float
     last_reset: float | None = None
+    history_rebuild_id: str | None = None
 
 
 @callback
@@ -162,7 +164,7 @@ def member_power_entities(
 def read_measurement(
     state: State | None, device_class: SensorDeviceClass
 ) -> Reading | None:
-    """Convert a usable reading to kWh or W and return None otherwise."""
+    """Convert a usable reading to kWh or W and pass through its rebuild marker."""
     if state is None:
         return None
     converter, target_unit = MEASUREMENTS[device_class]
@@ -179,7 +181,9 @@ def read_measurement(
     reset = state.attributes.get(ATTR_LAST_RESET)
     if isinstance(reset, str):
         reset = dt_util.parse_datetime(reset)
+    rebuild_id = state.attributes.get(ATTR_HISTORY_REBUILD_ID)
     return Reading(
         value,
         dt_util.as_utc(reset).timestamp() if isinstance(reset, datetime) else None,
+        rebuild_id if isinstance(rebuild_id, str) else None,
     )

@@ -8,6 +8,20 @@
       }
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Members overview",
+        "description": "This prefix list applies to all groups. Turn on **Ignore name prefixes** in the members overview to sort by the rest of each name.",
+        "data": {
+          "name_prefixes": "Name prefixes"
+        },
+        "data_description": {
+          "name_prefixes": "Enter one prefix per line or separate them with commas. Leave the field blank to save an empty list."
+        }
+      }
+    }
+  },
   "config_subentries": {
     "sum": {
       "entry_type": "Electrical sum group",
@@ -40,6 +54,7 @@
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
+            "rebuild_history": "Rebuild energy history",
             "configure_power_thresholds": "Configure power thresholds"
           },
           "data_description": {
@@ -52,9 +67,17 @@
           "data": {
             "power_thresholds": "Power thresholds"
           }
+        },
+        "confirm_rebuild": {
+          "title": "Rebuild energy history for {group}",
+          "description": "The group energy sensor's existing history and its short-term and long-term statistics will be permanently deleted. Home Assistant recalculates the history from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
+          "data": {
+            "confirm_rebuild": "Confirm deletion and rebuild"
+          }
         }
       },
       "error": {
+        "confirm_history_rebuild": "Confirm that the existing energy history can be deleted.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
@@ -65,7 +88,12 @@
         "invalid_power_threshold": "Enter a finite threshold in watts.",
         "select_members": "Select at least one compatible member device or sensor.",
         "history_requires_energy": "The group needs at least one energy entity to import history.",
-        "history_requires_recorder": "Set up Recorder before importing energy statistics."
+        "history_requires_recorder": "Set up Recorder before importing energy statistics.",
+        "history_requires_recorded_sensor": "Enable the group energy sensor and make sure Recorder records it."
+      },
+      "abort": {
+        "history_rebuild_scheduled": "The energy history rebuild has been scheduled.",
+        "rebuild_group_changed": "The group has changed since you opened this dialog. Open the group settings again."
       }
     },
     "difference": {
@@ -100,8 +128,9 @@
             "devices": "Devices to subtract",
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
-            "configure_power_thresholds": "Configure power thresholds",
-            "base_device": "Base device"
+            "base_device": "Base device",
+            "rebuild_history": "Rebuild energy history",
+            "configure_power_thresholds": "Configure power thresholds"
           },
           "data_description": {
             "configure_power_thresholds": "Choose power sensors and on thresholds in the next step."
@@ -113,9 +142,17 @@
           "data": {
             "power_thresholds": "Power thresholds"
           }
+        },
+        "confirm_rebuild": {
+          "title": "Rebuild energy history for {group}",
+          "description": "The group energy sensor's existing history and its short-term and long-term statistics will be permanently deleted. Home Assistant recalculates the history from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
+          "data": {
+            "confirm_rebuild": "Confirm deletion and rebuild"
+          }
         }
       },
       "error": {
+        "confirm_history_rebuild": "Confirm that the existing energy history can be deleted.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
@@ -127,8 +164,13 @@
         "select_members": "Select at least one member with a usable meter, a switch, a light, or a power threshold.",
         "history_requires_energy": "The group needs at least one energy entity to import history.",
         "history_requires_recorder": "Set up Recorder before importing energy statistics.",
+        "history_requires_recorded_sensor": "Enable the group energy sensor and make sure Recorder records it.",
         "base_device_requires_one_energy_sensor": "The base device must have exactly one enabled, compatible energy sensor.",
         "overlapping_base": "A base sensor cannot also be a subtracted member."
+      },
+      "abort": {
+        "history_rebuild_scheduled": "The energy history rebuild has been scheduled.",
+        "rebuild_group_changed": "The group has changed since you opened this dialog. Open the group settings again."
       }
     }
   },
