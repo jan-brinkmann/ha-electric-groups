@@ -27,6 +27,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigSubentry,
 )
+from homeassistant.config_entries import STORAGE_KEY as CONFIG_ENTRIES_STORAGE_KEY
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_UNIT_OF_MEASUREMENT,
@@ -54,11 +55,13 @@ from homeassistant.helpers.translation import (
 )
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
 from pytest_homeassistant.common import (
     MockConfigEntry,
     MockUser,
     async_capture_events,
     async_fire_time_changed,
+    flush_store,
 )
 from pytest_homeassistant.components.diagnostics import (
     get_diagnostics_for_config_entry,
@@ -81,8 +84,10 @@ from custom_components.electric_groups.const import (
     CONF_BASE_DEVICE,
     CONF_DEVICES,
     CONF_ENERGY_ENTITIES,
+    CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
     CONF_POWER_ENTITIES,
+    CONF_REBUILD_HISTORY,
     CONF_SOURCES,
     DOMAIN,
     GROUP_DIFFERENCE,
@@ -90,8 +95,14 @@ from custom_components.electric_groups.const import (
     ISSUE_PENDING_ENERGY_REPORTS,
     MEMBERS_PANEL_PATH,
 )
-from custom_components.electric_groups.energy import EnergyGap
-from custom_components.electric_groups.statistics import History, write_history
+from custom_components.electric_groups.energy import EnergyGap, EnergyState
+from custom_components.electric_groups.sources import SourceWeights
+from custom_components.electric_groups.statistics import (
+    History,
+    energy_statistics_metadata,
+    rebuild_history,
+    write_history,
+)
 
 
 @pytest.fixture
@@ -146,6 +157,21 @@ async def submit_group(
     result = await manager.async_configure(form["flow_id"], data)
     await hass.async_block_till_done()
     return result
+
+
+async def start_history_rebuild(
+    hass: HomeAssistant, entry: ConfigEntry, group: ConfigSubentry, data: dict
+) -> str:
+    """Submit selections for a rebuild and return its unconfirmed flow ID."""
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, group.subentry_type),
+        context={"source": "reconfigure", "subentry_id": group.subentry_id},
+    )
+    flow_id = form["flow_id"]
+    result = await manager.async_configure(flow_id, data | {CONF_REBUILD_HISTORY: True})
+    assert result["step_id"] == "confirm_rebuild"
+    return flow_id
 
 
 def set_energy(
@@ -1328,13 +1354,14 @@ async def test_history_and_recorder_continuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Backfill and continue in kWh, even when the first attempt is interrupted."""
-    # Recorder seeds a compiled interval when its fixture opens the database.
     now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
         hours=1
     )
     start = now - timedelta(hours=2)
     freezer.move_to(now + timedelta(minutes=1))
     await hass.async_start()
+    do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
+    await async_wait_recording_done(hass)
 
     for entity_id, unit, hourly, short in [
         (
@@ -1471,6 +1498,544 @@ async def test_history_and_recorder_continuation(
         statistics_during_period, hass, now, None, {entity_id}, "5minute", None, {"sum"}
     )
     assert [row["sum"] for row in short_rows[entity_id]] == [live, later]
+
+
+@pytest.mark.parametrize(
+    ("group_type", "change_members", "interruption", "expected"),
+    [
+        (GROUP_SUM, False, None, [40, 60]),
+        (GROUP_SUM, True, "before_commit", [33, 45]),
+        (GROUP_DIFFERENCE, True, "after_commit", [27, 35]),
+    ],
+)
+async def test_rebuild_existing_energy_history(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    group_type: str,
+    change_members: bool,
+    interruption: str | None,
+    expected: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replace only the confirmed group's history and continue its live statistics."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    start = now - timedelta(hours=2)
+    stale = start - timedelta(hours=1)
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+    base, old_member, new_member = ("sensor.feed", "sensor.old", "sensor.new")
+    data = {CONF_NAME: "Rebuilt", CONF_ENERGY_ENTITIES: [base, old_member]}
+    old_total = 0
+    if group_type == GROUP_DIFFERENCE:
+        data[CONF_BASE_DEVICE] = register_meter_device(hass, "base", "feed")
+        data[CONF_ENERGY_ENTITIES] = [old_member]
+        data[CONF_IMPORT_HISTORY] = True
+        old_total = 20
+    for source, first, last in (
+        (base, 30, 40),
+        (old_member, 10, 20),
+        (new_member, 3, 5),
+    ):
+        set_energy(hass, source, last)
+        metadata = energy_statistics_metadata(source)
+        recorder_mock.async_import_statistics(
+            metadata,
+            [
+                StatisticData(start=start, state=first, sum=first),
+                StatisticData(start=start + timedelta(hours=1), state=last, sum=last),
+            ],
+            Statistics,
+        )
+        recorder_mock.async_import_statistics(
+            metadata,
+            [StatisticData(start=now - timedelta(minutes=5), state=last, sum=last)],
+            StatisticsShortTerm,
+        )
+    await async_wait_recording_done(hass)
+
+    entry = await create_integration(hass)
+    result = await submit_group(hass, entry, group_type, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    (group_id,) = entry.subentries
+    previous = entry.subentries[group_id].data
+    entity_id = "sensor.rebuilt_energy"
+    assert_value(hass, entity_id, old_total)
+
+    # Include stale rows outside the available sources' time range in both tables.
+    for table in (Statistics, StatisticsShortTerm):
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata(entity_id),
+            [StatisticData(start=stale, state=99, sum=99)],
+            table,
+        )
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=2))
+
+    async def statistics(period: str) -> dict[str, list[float]]:
+        """Return sums for the group and the member sensors."""
+        rows = await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            stale,
+            None,
+            {entity_id, base, old_member, new_member},
+            period,
+            None,
+            {"sum"},
+        )
+        return {key: [row["sum"] for row in values] for key, values in rows.items()}
+
+    async def earlier_states() -> list[float]:
+        """Read the recorded group values from before the rebuild was requested."""
+        states = await hass.async_add_executor_job(
+            partial(get_significant_states, include_start_time_state=False),
+            hass,
+            stale,
+            now + timedelta(minutes=1, seconds=30),
+            [entity_id],
+        )
+        return [
+            float(state.state)
+            for state in states.get(entity_id, [])
+            if state.state != STATE_UNAVAILABLE
+        ]
+
+    original_rows = {period: await statistics(period) for period in ("hour", "5minute")}
+    assert await earlier_states() == [old_total]
+
+    manager = hass.config_entries.subentries
+    context = {"source": "reconfigure", "subentry_id": group_id}
+    handler = (entry.entry_id, group_type)
+    edited = {
+        CONF_NAME: data[CONF_NAME],
+        CONF_ENERGY_ENTITIES: [
+            new_member if ref == old_member and change_members else ref
+            for ref in data[CONF_ENERGY_ENTITIES]
+        ],
+        CONF_REBUILD_HISTORY: True,
+    }
+    if group_type == GROUP_DIFFERENCE:
+        edited[CONF_BASE_DEVICE] = data[CONF_BASE_DEVICE]
+    form = await manager.async_init(handler, context=context)
+    confirm = await manager.async_configure(form["flow_id"], edited)
+    assert confirm["step_id"] == "confirm_rebuild"
+    declined = await manager.async_configure(
+        form["flow_id"], {"confirm_rebuild": False}
+    )
+    assert declined["errors"] == {"base": "confirm_history_rebuild"}
+    manager.async_abort(form["flow_id"])
+    assert entry.subentries[group_id].data is previous
+    assert await statistics("hour") == original_rows["hour"]
+    assert await earlier_states() == [old_total]
+
+    def interrupt_rebuild(
+        recorder: Recorder,
+        entity_id: str,
+        source_ids: dict[str, str],
+        weights: SourceWeights,
+    ) -> EnergyState:
+        """Simulate a Recorder failure during or just after the transaction."""
+        if interruption == "before_commit":
+            with patch.object(
+                StatisticsShortTerm, "from_stats", side_effect=SQLAlchemyError
+            ):
+                return rebuild_history(recorder, entity_id, source_ids, weights)
+        rebuild_history(recorder, entity_id, source_ids, weights)
+        raise HomeAssistantError("Interrupted after the Recorder commit")
+
+    form = await manager.async_init(handler, context=context)
+    await manager.async_configure(form["flow_id"], edited)
+    with monkeypatch.context() as attempt:
+        if interruption is not None:
+            attempt.setattr(sensor, "rebuild_history", interrupt_rebuild)
+        result = await manager.async_configure(
+            form["flow_id"], {"confirm_rebuild": True}
+        )
+        assert result["reason"] == "history_rebuild_scheduled"
+        await hass.async_block_till_done()
+
+    if interruption is not None:
+        assert_unavailable(hass, entity_id)
+        if interruption == "before_commit":
+            assert await earlier_states() == [old_total]
+            for period, original in original_rows.items():
+                assert await statistics(period) == original
+        else:
+            assert await earlier_states() == expected
+            set_energy(hass, new_member, STATE_UNAVAILABLE)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    for period in ("hour", "5minute"):
+        rows = await statistics(period)
+        assert rows.pop(entity_id) == (expected if period == "hour" else expected[-1:])
+        assert rows == {
+            key: values
+            for key, values in original_rows[period].items()
+            if key != entity_id
+        }
+    assert await earlier_states() == expected
+    if interruption == "after_commit":
+        assert_unavailable(hass, entity_id)
+        await async_wait_recording_done(hass)
+        states = await hass.async_add_executor_job(
+            partial(get_significant_states, include_start_time_state=False),
+            hass,
+            now + timedelta(minutes=1, seconds=30),
+            now + timedelta(minutes=3),
+            [entity_id],
+        )
+        assert states[entity_id][-1].state == STATE_UNAVAILABLE
+        set_energy(hass, new_member, 5)
+        set_energy(hass, base, 40)
+        set_energy(hass, new_member, 5)
+    assert_value(hass, entity_id, expected[-1])
+
+    if change_members:
+        set_energy(hass, old_member, 70)
+    active_member = new_member if change_members else old_member
+    set_energy(hass, active_member, 6 if change_members else 21)
+    set_energy(hass, base, 42)
+    live = expected[-1] + (1 if group_type == GROUP_DIFFERENCE else 3)
+    assert_value(hass, entity_id, live)
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=6))
+    do_adhoc_statistics(hass, start=now)
+    await async_wait_recording_done(hass)
+    assert (await statistics("5minute"))[entity_id] == [expected[-1], live]
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert (await statistics("5minute"))[entity_id] == [expected[-1], live]
+    assert_value(hass, entity_id, live)
+
+
+async def test_rebuild_energy_history_without_member_statistics(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Clear obsolete Recorder rows and start live energy at zero without history."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    start = now - timedelta(hours=1)
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    source_id = "sensor.fresh_meter"
+    entity_id = "sensor.fresh_energy"
+    set_energy(hass, source_id, 100)
+    entry = await create_integration(hass)
+    data = {CONF_NAME: "Fresh", CONF_ENERGY_ENTITIES: [source_id]}
+    result = await submit_group(hass, entry, GROUP_SUM, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    set_energy(hass, source_id, 105)
+    assert_value(hass, entity_id, 5)
+
+    for table in (Statistics, StatisticsShortTerm):
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata(entity_id),
+            [StatisticData(start=start, state=70, sum=70)],
+            table,
+        )
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=2))
+
+    (group_id,) = entry.subentries
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, GROUP_SUM),
+        context={"source": "reconfigure", "subentry_id": group_id},
+    )
+    await manager.async_configure(form["flow_id"], data | {CONF_REBUILD_HISTORY: True})
+    result = await manager.async_configure(form["flow_id"], {"confirm_rebuild": True})
+    assert result["reason"] == "history_rebuild_scheduled"
+    await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+    assert_value(hass, entity_id, 0)
+    for period in ("hour", "5minute"):
+        assert not await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start,
+            None,
+            {entity_id},
+            period,
+            None,
+            {"sum"},
+        )
+    states = await hass.async_add_executor_job(
+        partial(get_significant_states, include_start_time_state=False),
+        hass,
+        start,
+        now + timedelta(minutes=1, seconds=30),
+        [entity_id],
+    )
+    assert not states.get(entity_id)
+    freezer.move_to(now + timedelta(minutes=6))
+    do_adhoc_statistics(hass, start=now)
+    await async_wait_recording_done(hass)
+    set_energy(hass, source_id, 107)
+    assert_value(hass, entity_id, 2)
+    freezer.move_to(now + timedelta(minutes=11))
+    do_adhoc_statistics(hass, start=now + timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+    rows = await hass.async_add_executor_job(
+        statistics_during_period, hass, now, None, {entity_id}, "5minute", None, {"sum"}
+    )
+    assert [row["sum"] for row in rows[entity_id]] == [0, 2]
+
+
+async def test_rebuild_preserves_recorder_compilation_and_history_lookup(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Carry the latest rebuilt reading into an interval Recorder still has to run."""
+    boundary = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    last_run = boundary - timedelta(minutes=5)
+    oldest = boundary - timedelta(days=2)
+    freezer.move_to(boundary + timedelta(seconds=10))
+    await hass.async_start()
+    do_adhoc_statistics(hass, start=last_run)
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+
+    source = "sensor.compiled_meter"
+    offline = "sensor.offline_meter"
+    unrelated = "sensor.unrelated_meter"
+    target = "sensor.boundary_energy"
+    set_energy(hass, source, 22)
+    set_energy(hass, offline, STATE_UNAVAILABLE)
+    set_energy(hass, unrelated, 200)
+    data = {CONF_NAME: "Boundary", CONF_ENERGY_ENTITIES: [source, offline]}
+    assert (await submit_group(hass, entry, GROUP_SUM, data))[
+        "type"
+    ] is FlowResultType.CREATE_ENTRY
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(source),
+        [
+            StatisticData(start=start, state=value, sum=value)
+            for start, value in (
+                (oldest, 5),
+                (last_run - timedelta(minutes=5), 12),
+                (last_run, 22),
+            )
+        ],
+        StatisticsShortTerm,
+    )
+    await async_wait_recording_done(hass)
+    freezer.move_to(boundary + timedelta(minutes=5, seconds=1))
+    (group,) = entry.subentries.values()
+    flow_id = await start_history_rebuild(hass, entry, group, data)
+    await hass.config_entries.subentries.async_configure(
+        flow_id, {"confirm_rebuild": True}
+    )
+    await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+    assert_unavailable(hass, target)
+
+    history = await hass.async_add_executor_job(
+        get_significant_states,
+        hass,
+        oldest + timedelta(minutes=10),
+        oldest + timedelta(minutes=15),
+        [target],
+    )
+    assert [float(state.state) for state in history[target]] == [5]
+    query = partial(
+        statistics_during_period,
+        hass,
+        last_run,
+        None,
+        {target, unrelated},
+        "5minute",
+        None,
+        {"state", "sum"},
+    )
+    before = await hass.async_add_executor_job(query)
+    assert [row["start"] for row in before[target]] == [last_run.timestamp()]
+
+    do_adhoc_statistics(hass, start=boundary)
+    await async_wait_recording_done(hass)
+    after = await hass.async_add_executor_job(query)
+    assert [(row["start"], row["sum"]) for row in after[target]] == [
+        (last_run.timestamp(), 22),
+        (boundary.timestamp(), 22),
+    ]
+    assert [row["state"] for row in after[unrelated]] == [200]
+
+
+@pytest.mark.parametrize("cancel_pending", [False, True])
+async def test_rebuild_waits_for_saved_selection(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_storage: dict,
+    cancel_pending: bool,
+) -> None:
+    """Retry a failed config write or cancel the request on an ordinary member edit."""
+    await hass.async_start()
+    original = "sensor.original_meter"
+    confirmed = "sensor.confirmed_meter"
+    unconfirmed = "sensor.unconfirmed_meter"
+    target = "sensor.durable_energy"
+    for entity_id in (original, confirmed, unconfirmed):
+        set_energy(hass, entity_id, 10)
+    entry = await create_integration(hass)
+    data = {CONF_NAME: "Durable", CONF_ENERGY_ENTITIES: [original]}
+    result = await submit_group(hass, entry, GROUP_SUM, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    set_energy(hass, original, 17)
+    assert_value(hass, target, 7)
+    manager = hass.config_entries.subentries
+    store = hass.config_entries._store
+    await flush_store(store)
+
+    flow_id = await start_history_rebuild(
+        hass, entry, group, data | {CONF_ENERGY_ENTITIES: [confirmed]}
+    )
+    with (
+        patch.object(store, "_async_write_data", side_effect=WriteError("Disk error")),
+        patch.object(sensor, "rebuild_history", wraps=rebuild_history) as job,
+    ):
+        result = await manager.async_configure(flow_id, {"confirm_rebuild": True})
+        assert result["reason"] == "history_rebuild_scheduled"
+        await hass.async_block_till_done()
+        job.assert_not_called()
+        assert_unavailable(hass, target)
+    rebuild_id = group.data[CONF_HISTORY_REBUILD_ID]
+
+    def rebuild_with_saved_config(
+        recorder: Recorder,
+        entity_id: str,
+        source_ids: dict[str, str],
+        weights: SourceWeights,
+    ) -> EnergyState:
+        """Check the persisted flow result when Recorder starts the rebuild."""
+        (saved_entry,) = hass_storage[CONFIG_ENTRIES_STORAGE_KEY]["data"]["entries"]
+        (saved_group,) = saved_entry["subentries"]
+        assert saved_group["data"][CONF_HISTORY_REBUILD_ID] == rebuild_id
+        assert saved_group["data"][CONF_ENERGY_ENTITIES] == [confirmed]
+        assert weights == {confirmed: 1}
+        return rebuild_history(recorder, entity_id, source_ids, weights)
+
+    with patch.object(
+        sensor, "rebuild_history", side_effect=rebuild_with_saved_config
+    ) as job:
+        if cancel_pending:
+            form = await manager.async_init(
+                (entry.entry_id, GROUP_SUM),
+                context={"source": "reconfigure", "subentry_id": group.subentry_id},
+            )
+            result = await manager.async_configure(
+                form["flow_id"], data | {CONF_ENERGY_ENTITIES: [unconfirmed]}
+            )
+            assert result["reason"] == "reconfigure_successful"
+            await hass.async_block_till_done()
+            assert CONF_HISTORY_REBUILD_ID not in group.data
+            assert_value(hass, target, 7)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        if cancel_pending:
+            job.assert_not_called()
+            assert_value(hass, target, 7)
+        else:
+            job.assert_called_once()
+            assert_value(hass, target, 0)
+
+
+async def test_rebuild_rechecks_dependency_cycle_at_confirmation(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Reject a new dependency cycle introduced while the confirmation is open."""
+    entry = await create_integration(hass)
+    meter = "sensor.cycle_meter"
+    set_energy(hass, meter, 1)
+    for name in ("First", "Second"):
+        result = await submit_group(
+            hass, entry, GROUP_SUM, {CONF_NAME: name, CONF_ENERGY_ENTITIES: [meter]}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+    first, second = entry.subentries.values()
+    previous = first.data
+    flow_id = await start_history_rebuild(
+        hass,
+        entry,
+        first,
+        {CONF_NAME: "First", CONF_ENERGY_ENTITIES: ["sensor.second_energy"]},
+    )
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, GROUP_SUM),
+        context={"source": "reconfigure", "subentry_id": second.subentry_id},
+    )
+    result = await manager.async_configure(
+        form["flow_id"],
+        {CONF_NAME: "Second", CONF_ENERGY_ENTITIES: ["sensor.first_energy"]},
+    )
+    assert result["reason"] == "reconfigure_successful"
+    result = await manager.async_configure(flow_id, {"confirm_rebuild": True})
+    assert result["errors"] == {"base": "cyclic_group"}
+    assert first.data is previous
+    manager.async_abort(flow_id)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("group_type", "sign"), [(GROUP_SUM, 1), (GROUP_DIFFERENCE, -1)]
+)
+async def test_rebuild_rebases_dependent_group_energy(
+    recorder_mock: Recorder, hass: HomeAssistant, group_type: str, sign: int
+) -> None:
+    """Keep the dependent total through a source rebuild and collect later deltas."""
+    await hass.async_start()
+    entry = await create_integration(hass)
+    meter = "sensor.upstream_meter"
+    set_energy(hass, meter, 100)
+    upstream = "sensor.upstream_energy"
+    dependent = "sensor.dependent_energy"
+    upstream_data = {CONF_NAME: "Upstream", CONF_ENERGY_ENTITIES: [meter]}
+    result = await submit_group(hass, entry, GROUP_SUM, upstream_data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    dependent_data = {CONF_NAME: "Dependent", CONF_ENERGY_ENTITIES: [upstream]}
+    base = "sensor.dependent_base"
+    if group_type == GROUP_DIFFERENCE:
+        dependent_data[CONF_BASE_DEVICE] = register_meter_device(
+            hass, "base", "dependent_base"
+        )
+        set_energy(hass, base, 100)
+    result = await submit_group(hass, entry, group_type, dependent_data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": "switch.dependent_require_all_entities"},
+        blocking=True,
+    )
+    set_energy(hass, meter, 110)
+    if group_type == GROUP_DIFFERENCE:
+        set_energy(hass, base, 100)
+    assert_value(hass, upstream, 10)
+    assert_value(hass, dependent, sign * 10)
+
+    flow_id = await start_history_rebuild(hass, entry, group, upstream_data)
+    await hass.config_entries.subentries.async_configure(
+        flow_id, {"confirm_rebuild": True}
+    )
+    await hass.async_block_till_done()
+    assert_value(hass, upstream, 0)
+    assert_value(hass, dependent, sign * 10)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    set_energy(hass, meter, 112)
+    if group_type == GROUP_DIFFERENCE:
+        set_energy(hass, base, 100)
+    assert_value(hass, dependent, sign * 12)
 
 
 @pytest.mark.parametrize("interruption", [None, "before_commit", "after_commit"])

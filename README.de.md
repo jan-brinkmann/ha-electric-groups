@@ -81,7 +81,11 @@ Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn
 
 Öffne unter **Einstellungen → Geräte & Dienste → Electric Groups** das Menü neben der Gruppe. Dort kannst du die Gruppe bearbeiten oder entfernen. Beim Bearbeiten kannst du den Namen und die Auswahl der Geräte und Sensoren ändern. Bei einer Differenzgruppe kannst du auch ein anderes Basisgerät wählen.
 
-Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, speichere die Gruppe erneut, um diese Sensoren einzubeziehen. Beim Speichern bleibt der bisherige Gruppenverbrauch erhalten. Der erste Messwert eines neu hinzugefügten Zählers dient als Ausgangspunkt für die weitere Berechnung.
+Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, speichere die Gruppe erneut, um diese Sensoren einzubeziehen. Lass die Option **Energiehistorie neu aufbauen** deaktiviert, wenn die Gruppe ab dem bisherigen Verbrauch weiterrechnen soll. Der erste Messwert eines neu hinzugefügten Zählers dient dann als Ausgangspunkt für die weitere Berechnung.
+
+### Energiehistorie neu aufbauen
+
+Aktiviere beim Bearbeiten einer Summen- oder Differenzgruppe **Energiehistorie neu aufbauen**. Das geht auch beim Hinzufügen oder Entfernen von Mitgliedern. Bestätige im anschließenden Dialog das Löschen der bisherigen Energiehistorie. Die Integration ersetzt den Verlauf und die Kurz- und Langzeitstatistiken des Gruppen-Energiesensors durch neu berechnete Werte aus den aufgezeichneten Energiestatistiken der gewählten Quellen. Daraus berechnet sie auch den Startwert für die laufende Verbrauchserfassung. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.
 
 ## Energie und Leistung
 

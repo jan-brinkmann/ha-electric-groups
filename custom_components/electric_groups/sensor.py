@@ -1,20 +1,21 @@
 """Publish each virtual device's accumulated energy and instantaneous power."""
 
 import logging
-from asyncio import Task
+from asyncio import Task, gather, shield
 from collections.abc import Callable, Collection
 from functools import partial
 from math import fsum, isfinite
 from typing import Any
 
 from homeassistant.components.recorder import get_instance, is_entity_recorded
+from homeassistant.components.recorder.core import Recorder
 from homeassistant.components.sensor import (
     ATTR_STATE_CLASS,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigSubentry
+from homeassistant.config_entries import ConfigEntryStore, ConfigSubentry
 from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -54,6 +55,8 @@ from . import (
     source_status_signal,
 )
 from .const import (
+    ATTR_HISTORY_REBUILD_ID,
+    CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
     CONF_SOURCES,
     DEVIATION,
@@ -62,11 +65,17 @@ from .const import (
     ISSUE_PENDING_ENERGY_REPORTS,
     MEASUREMENTS,
 )
-from .energy import EnergyAccumulator, EnergyGap, EnergyPoint
+from .energy import EnergyAccumulator, EnergyGap, EnergyPoint, EnergyState
 from .interpolation import fill_energy_gap, find_recorded_energy_gaps
 from .source_status import SourceStatus, SourceStatusState
 from .sources import Reading, SourceWeights, read_measurement
-from .statistics import async_recorder_job, prepare_history, write_history
+from .statistics import (
+    async_recorder_job,
+    async_wait_for_recorder,
+    prepare_history,
+    rebuild_history,
+    write_history,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _HISTORY_RETRY_DELAY = 60
@@ -379,11 +388,12 @@ class GroupEnergySensor(GroupSensor):
 
     _attr_state_class = SensorStateClass.TOTAL
     _attr_suggested_display_precision = 3
+    _unrecorded_attributes = frozenset({ATTR_HISTORY_REBUILD_ID})
 
     def __init__(
         self, entry: ElectricGroupsEntry, group: ConfigSubentry, device_info: DeviceInfo
     ) -> None:
-        """Load the group type, configured import preference, and saved totals."""
+        """Restore saved totals or wait for the requested import or rebuild."""
         super().__init__(
             group, device_info, SensorDeviceClass.ENERGY, entry.runtime_data
         )
@@ -392,6 +402,7 @@ class GroupEnergySensor(GroupSensor):
         self._accumulator = EnergyAccumulator()
         self._base_entity_ids: set[str] = set()
         self._history_task: Task[None] | None = None
+        self._rebuild_task: Task[EnergyState | None] | None = None
         self._cancel_retry: Callable[[], None] | None = None
         self._gap_task: Task[None] | None = None
         self._cancel_gap_retry: Callable[[], None] | None = None
@@ -400,13 +411,29 @@ class GroupEnergySensor(GroupSensor):
         self._repair_entity_ids: tuple[str, ...] = ()
         self._cancel_repair_check: Callable[[], None] | None = None
         stored = self._storage.states.get(self._group_id)
+        rebuild_id = group.data.get(CONF_HISTORY_REBUILD_ID)
+        self._pending_rebuild_id: str | None = (
+            rebuild_id
+            if rebuild_id is not None
+            and (stored is None or stored.get("history_rebuild_id") != rebuild_id)
+            else None
+        )
         self._waiting_for_history = bool(
-            self._weights
-            and group.data[CONF_IMPORT_HISTORY]
-            and (stored is None or not stored["history_imported"])
+            self._pending_rebuild_id
+            or (
+                self._weights
+                and group.data.get(CONF_IMPORT_HISTORY, False)
+                and (stored is None or not stored["history_imported"])
+            )
         )
         if stored is not None and not self._waiting_for_history:
             self._accumulator.restore(stored, self._weights)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str] | None:
+        """Publish the rebuild marker with the reading so dependents can rebase."""
+        rebuild_id = self._accumulator.history_rebuild_id
+        return {ATTR_HISTORY_REBUILD_ID: rebuild_id} if rebuild_id is not None else None
 
     async def async_added_to_hass(self) -> None:
         """Track outages, schedule history work, and register diagnostic cleanup."""
@@ -432,6 +459,12 @@ class GroupEnergySensor(GroupSensor):
             if not self._waiting_for_history:
                 self._check_recorded_gaps = True
                 self._async_start_gap_fill()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Wait for a dispatched rebuild to finish committing its checkpoint."""
+        if self._rebuild_task is not None:
+            await gather(self._rebuild_task, return_exceptions=True)
+        await super().async_will_remove_from_hass()
 
     @callback
     def _async_track_energy_outage(self, event: Event[EventStateChangedData]) -> None:
@@ -686,74 +719,198 @@ class GroupEnergySensor(GroupSensor):
 
     @callback
     def _async_start_import(self, hass: HomeAssistant) -> None:
-        """Schedule a Recorder import for this energy sensor."""
+        """Schedule the requested Recorder history work for the energy sensor."""
         self._history_task = self._entry.async_create_task(
             hass, self._async_import_history(), "import Electric Groups history"
         )
 
     @callback
     def _async_cancel_import(self) -> None:
-        """Cancel queued import work and retries when the sensor goes away."""
+        """Cancel queued history work and retries when the sensor goes away."""
         if self._cancel_retry is not None:
             self._cancel_retry()
         if self._history_task is not None:
             self._history_task.cancel()
 
     async def _async_import_history(self) -> None:
-        """Save the import checkpoint, write history and enable live energy."""
+        """Apply the requested history operation before publishing live energy."""
         entity_id = self.entity_id
-        if not is_entity_recorded(self.hass, entity_id):
-            _LOGGER.warning(
-                "Skipping statistics for %s because Recorder excludes it", entity_id
-            )
-            self._accumulator.history_imported = True
-        else:
-            recorder = get_instance(self.hass)
-            try:
-                pending = self._storage.states.get(self._group_id)
-                history = await async_recorder_job(
-                    recorder,
-                    partial(
-                        prepare_history,
-                        entity_id=entity_id,
-                        source_ids=self._source_ids.copy(),
-                        weights=self._weights,
-                        pending=pending,
-                    ),
-                )
-                if history is not None:
-                    pending = history.state
-                    # Retain the exact checkpoints if Home Assistant stops between
-                    # the Recorder commit and publishing the group's first state.
-                    self._storage.states[self._group_id] = pending
-                    await self._storage.async_save()
-                    await async_recorder_job(
-                        recorder,
-                        partial(write_history, entity_id=entity_id, history=history),
-                    )
-                assert pending is not None
-                self._accumulator.restore(pending, self._weights)
-                self._accumulator.history_imported = True
-            except (HomeAssistantError, SQLAlchemyError, ValueError) as err:
+        try:
+            if not is_entity_recorded(self.hass, entity_id):
+                if self._pending_rebuild_id is not None:
+                    raise HomeAssistantError(f"Recorder excludes {entity_id}")
                 _LOGGER.warning(
-                    "Energy statistics import for %s failed. Retrying in %s s: %s",
+                    "Skipping statistics for %s because Recorder excludes it",
                     entity_id,
-                    _HISTORY_RETRY_DELAY,
-                    err,
                 )
-                self._cancel_retry = async_call_later(
-                    self.hass, _HISTORY_RETRY_DELAY, self._async_retry_import
-                )
-                return
+            else:
+                recorder = get_instance(self.hass)
+                if (rebuild_id := self._pending_rebuild_id) is not None:
+                    checkpoint = await self._async_rebuild_history(recorder, rebuild_id)
+                    if checkpoint is None:
+                        return
+                else:
+                    checkpoint = await self._async_initial_history(recorder)
+                self._accumulator.restore(checkpoint, self._weights)
+        except (HomeAssistantError, SQLAlchemyError, ValueError) as err:
+            _LOGGER.warning(
+                "Updating energy history for %s failed. Retrying in %s s: %s",
+                entity_id,
+                _HISTORY_RETRY_DELAY,
+                err,
+            )
+            self._cancel_retry = async_call_later(
+                self.hass, _HISTORY_RETRY_DELAY, self._async_retry_import
+            )
+            return
 
+        rebuilt = self._pending_rebuild_id is not None
+        self._accumulator.history_imported = True
+        self._pending_rebuild_id = None
         self._waiting_for_history = False
         self._async_refresh(publish=True)
         self._storage.async_update(self._group_id, self._accumulator.snapshot())
+        if rebuilt and not self.available:
+            # The rebuild deleted the unavailable state recorded during setup.
+            self._attr_force_update = True
+            try:
+                self.async_write_ha_state()
+            finally:
+                self._attr_force_update = False
+            return
         self.async_write_ha_state()
+
+    def _has_rebuild_request(self, rebuild_id: str) -> bool:
+        """Check the current subentry snapshot from either the loop or Recorder."""
+        group = self._entry.subentries.get(self._group_id)
+        if group is None:
+            return False
+        data = group.data
+        return (
+            data.get(CONF_HISTORY_REBUILD_ID) == rebuild_id
+            and data[CONF_SOURCES][SensorDeviceClass.ENERGY] == self._weights
+        )
+
+    async def _async_rebuild_history(
+        self, recorder: Recorder, rebuild_id: str
+    ) -> EnergyState | None:
+        """Verify Home Assistant saved the request before dispatching Recorder work."""
+        if not self._has_rebuild_request(rebuild_id):
+            return None
+        config_entries = self.hass.config_entries
+        # Core schedules config entry writes independently from integration reloads.
+        await shield(config_entries._store.async_save(config_entries._data_to_save()))
+        # A separate store reads the file without returning Core's pending writes.
+        saved = await ConfigEntryStore(self.hass).async_load() or {}
+        saved_data = next(
+            (
+                group["data"]
+                for entry in saved.get("entries", [])
+                if entry["entry_id"] == self._entry.entry_id
+                for group in entry["subentries"]
+                if group["subentry_id"] == self._group_id
+            ),
+            {},
+        )
+        if (
+            saved_data.get(CONF_HISTORY_REBUILD_ID) != rebuild_id
+            or saved_data.get(CONF_SOURCES, {}).get(SensorDeviceClass.ENERGY)
+            != self._weights
+        ):
+            raise HomeAssistantError(
+                "The energy history rebuild configuration is not saved"
+            )
+
+        await async_wait_for_recorder(recorder)
+        if not self._has_rebuild_request(rebuild_id):
+            return None
+        self._rebuild_task = self._entry.async_create_task(
+            self.hass,
+            self._async_commit_rebuild(recorder, rebuild_id),
+            "rebuild Electric Groups history",
+        )
+        return await shield(self._rebuild_task)
+
+    async def _async_commit_rebuild(
+        self, recorder: Recorder, rebuild_id: str
+    ) -> EnergyState | None:
+        """Apply a current rebuild and save its checkpoint before live publication."""
+        entity_id = self.entity_id
+        source_ids = self._source_ids.copy()
+        source_rebuild_ids = self._async_source_rebuild_ids()
+
+        def rebuild_if_current(instance: Recorder) -> EnergyState | None:
+            """Skip a request superseded while it was queued in Recorder."""
+            if not self._has_rebuild_request(rebuild_id):
+                return None
+            return rebuild_history(
+                instance,
+                entity_id=entity_id,
+                source_ids=source_ids,
+                weights=self._weights,
+            )
+
+        checkpoint = await async_recorder_job(recorder, rebuild_if_current)
+        if checkpoint is None:
+            return None
+        self._set_history_source_rebuild_ids(checkpoint, source_rebuild_ids)
+        checkpoint["history_rebuild_id"] = rebuild_id
+        checkpoint["history_imported"] = True
+        self._storage.states[self._group_id] = checkpoint
+        await self._storage.async_save()
+        return checkpoint
+
+    @callback
+    def _async_source_rebuild_ids(self) -> dict[str, str]:
+        """Capture the source baselines in effect before reading their statistics."""
+        return {
+            ref: rebuild_id
+            for ref in self._source_ids
+            if (state := self._async_source_state(ref)) is not None
+            and isinstance(
+                rebuild_id := state.attributes.get(ATTR_HISTORY_REBUILD_ID), str
+            )
+        }
+
+    @staticmethod
+    def _set_history_source_rebuild_ids(
+        checkpoint: EnergyState, source_rebuild_ids: dict[str, str]
+    ) -> None:
+        """Let the imported meter checkpoints continue from those source baselines."""
+        for ref, meter in checkpoint["meters"].items():
+            if ref in source_rebuild_ids:
+                meter["history_rebuild_id"] = source_rebuild_ids[ref]
+
+    async def _async_initial_history(self, recorder: Recorder) -> EnergyState:
+        """Save the meter checkpoint before importing history for a new group."""
+        pending = self._storage.states.get(self._group_id)
+        source_rebuild_ids = self._async_source_rebuild_ids()
+        history = await async_recorder_job(
+            recorder,
+            partial(
+                prepare_history,
+                entity_id=self.entity_id,
+                source_ids=self._source_ids.copy(),
+                weights=self._weights,
+                pending=pending,
+            ),
+        )
+        if history is not None:
+            pending = history.state
+            self._set_history_source_rebuild_ids(pending, source_rebuild_ids)
+            # Keep the checkpoint if Recorder commits before the first live update.
+            self._storage.states[self._group_id] = pending
+            await self._storage.async_save()
+            await async_recorder_job(
+                recorder,
+                partial(write_history, entity_id=self.entity_id, history=history),
+            )
+        assert pending is not None
+        return pending
 
     @callback
     def _async_retry_import(self, _now: object) -> None:
-        """Retry a failed Recorder import while the energy sensor is loaded."""
+        """Retry a failed history operation while the energy sensor is loaded."""
         self._cancel_retry = None
         self._async_start_import(self.hass)
 

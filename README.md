@@ -81,7 +81,11 @@ The **Deviation** diagnostic sensor is disabled by default. You can enable it un
 
 Go to **Settings → Devices & services → Electric Groups** and open the menu next to the group. You can edit or remove the group there. When editing, you can change the name and the selected devices and sensors. For a difference group, you can also choose a different base device.
 
-If a device you selected as a member gains compatible sensors, save the group again to include them. Saving keeps the group's accumulated consumption. The first reading from a newly added meter sets its starting point for future calculations.
+If a device you selected as a member gains compatible sensors, save the group again to include them. Leave **Rebuild energy history** off to continue from the group's current accumulated consumption. The first reading from a newly added meter then sets its starting point for future calculations.
+
+### Rebuild energy history
+
+When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing energy history. The integration replaces the group energy sensor's history and its short-term and long-term statistics with readings recalculated from the recorded energy statistics of the selected sources. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
 
 ## Energy and power
 

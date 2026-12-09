@@ -8,11 +8,12 @@ from .sources import Reading, SourceWeights
 
 
 class MeterCheckpoint(TypedDict):
-    """A meter reading and the sign it had when this reading was tracked."""
+    """A meter reading with its sign and the source's last history rebuild."""
 
     value: float
     last_reset: float | None
     weight: int
+    history_rebuild_id: NotRequired[str]
 
 
 class EnergyPoint(TypedDict):
@@ -30,11 +31,12 @@ class EnergyGap(TypedDict):
 
 
 class EnergyState(TypedDict):
-    """Persist totals, meter checkpoints, and outstanding outage recovery."""
+    """Persist totals, meter checkpoints, completed rebuilds, and outage recovery."""
 
     total: float
     meters: dict[str, MeterCheckpoint]
     history_imported: bool
+    history_rebuild_id: NotRequired[str | None]
     published_total: NotRequired[float | None]
     all_sources_available: NotRequired[bool | None]
     pending_reports: NotRequired[list[str]]
@@ -44,11 +46,12 @@ class EnergyState(TypedDict):
 
 @dataclass
 class EnergyAccumulator:
-    """Track signed changes, recovery confirmations, and energy history gaps."""
+    """Track signed changes, completed rebuilds, and energy outage recovery."""
 
     total: float = 0.0
     meters: dict[str, MeterCheckpoint] = field(default_factory=dict)
     history_imported: bool = False
+    history_rebuild_id: str | None = None
     published_total: float | None = None
     all_sources_available: bool | None = None
     pending_reports: set[str] = field(default_factory=set)
@@ -59,6 +62,7 @@ class EnergyAccumulator:
         """Restore totals and recovery state for the configured members."""
         self.total = state["total"]
         self.history_imported = state["history_imported"]
+        self.history_rebuild_id = state.get("history_rebuild_id")
         # Older groups published every accumulated change immediately.
         self.published_total = state.get(
             "published_total", self.total if state["meters"] else None
@@ -79,6 +83,7 @@ class EnergyAccumulator:
             total=self.total,
             meters=self.meters.copy(),
             history_imported=self.history_imported,
+            history_rebuild_id=self.history_rebuild_id,
             published_total=self.published_total,
             all_sources_available=self.all_sources_available,
             pending_reports=sorted(self.pending_reports),
@@ -120,14 +125,19 @@ class EnergyAccumulator:
         return changed
 
     def update(self, ref: str, reading: Reading, weight: int, increasing: bool) -> bool:
-        """Count the signed change, treating a first reading as a baseline."""
+        """Count signed changes within the same source baseline."""
         new = MeterCheckpoint(
             value=reading.value, last_reset=reading.last_reset, weight=weight
         )
+        if reading.history_rebuild_id is not None:
+            new["history_rebuild_id"] = reading.history_rebuild_id
         previous = self.meters.get(ref)
         if new == previous:
             return False
-        if previous is not None:
+        if (
+            previous is not None
+            and previous.get("history_rebuild_id") == reading.history_rebuild_id
+        ):
             reset = (
                 reading.last_reset is not None
                 and reading.last_reset != previous["last_reset"]
