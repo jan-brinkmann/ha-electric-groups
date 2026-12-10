@@ -71,11 +71,11 @@ Bei einer Summengruppe bleibt der Gruppensensor für eine Messgröße ohne ausge
 
 Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Die Tabellen zeigen die Gruppen- und Sensorwerte einheitlich in kWh für Energie und in W für Leistung. Pro Sensor stehen dort seine Rolle in der Berechnung und bei Bedarf ein Hinweis auf fehlende Werte oder ausstehende Zählerstandsmeldungen. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät haben eigene Tabellen. Ein Klick auf den Gerätenamen öffnet die Geräteseite. Über **Energie** oder **Leistung** darunter öffnest du die jeweilige Entität. Unter **Gruppenwerte** sind die Messgrößen ebenfalls verlinkt. Sensoren ohne Gerät öffnest du über ihren Namen.
 
-Der Schalter **Automatisch aktualisieren** ist standardmäßig aktiv. Schalte ihn aus, um die angezeigten Messwerte und Hinweise festzuhalten. Beim Wiedereinschalten zeigt die Übersicht sofort den neuesten Stand.
+Der Schalter **Automatisch aktualisieren** ist standardmäßig aktiv. Schalte ihn aus, um die angezeigten Messwerte, Einschaltzustände und Hinweise festzuhalten. Beim Wiedereinschalten zeigt die Übersicht sofort den neuesten Stand.
 
 Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich beide Einstellungen.
 
-Unter **Mitglieder sortieren nach** kannst du Geräte und Sensoren ohne Gerät nach Name, Leistung oder Energieverbrauch sortieren. Bei Leistung und Energie stehen die höchsten verfügbaren Werte zuerst. Pro Gerät zählt die Summe seiner verfügbaren Messwerte, die für diese Messgröße in die Gruppe eingehen. Bei einer Differenzgruppe steht das Basisgerät vor den übrigen Mitgliedern. Die Reihenfolge wird beim Laden, bei der Auswahl einer Sortierung oder über **Erneut sortieren** festgelegt. Automatische Aktualisierungen ändern nur die angezeigten Werte und Hinweise. Bei pausierter Aktualisierung verwendet die Sortierung die angezeigten Werte.
+Unter **Mitglieder sortieren nach** kannst du Geräte und Sensoren ohne Gerät nach Name, Leistung oder Energieverbrauch sortieren. Bei Leistung und Energie stehen die höchsten verfügbaren Werte zuerst. Pro Gerät zählt die Summe seiner verfügbaren Messwerte, die für diese Messgröße in die Gruppe eingehen. Bei einer Differenzgruppe steht das Basisgerät vor den übrigen Mitgliedern. Die Reihenfolge wird beim Laden, bei der Auswahl einer Sortierung oder über **Erneut sortieren** festgelegt. Bei automatischen Aktualisierungen erscheinen die sichtbaren Mitglieder in dieser Reihenfolge. Bei pausierter Aktualisierung verwendet die Sortierung die angezeigten Werte.
 
 Mit **Namenspräfixe ignorieren** wird `MQTT Badezimmer` unter B (für Badezimmer) einsortiert. Der Schalter ist standardmäßig aus. Der Browser merkt sich die Sortierwahl und den Schalter für deinen Benutzer. Unter **Einstellungen → Geräte & Dienste → Electric Groups → Konfigurieren** kannst du die gemeinsame Liste **Namenspräfixe** für alle Gruppen bearbeiten. Gib die Präfixe zeilenweise oder durch Kommas getrennt ein.
 
@@ -85,11 +85,16 @@ Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn
 
 ### Eingeschaltete Geräte
 
-Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Jedes Mitglied zählt einmal, wenn mindestens eines seiner Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählt das Basisgerät nie mit.
+Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Standardmäßig zählt jedes Mitglied einmal, wenn mindestens eines seiner eigenen Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählen nur die abzuziehenden Mitglieder.
 
-Aktiviere beim Erstellen oder Bearbeiten der Gruppe **Leistungsschwellen konfigurieren**. Im nächsten Schritt kannst du einen Leistungssensor eines vollständig ausgewählten Geräts oder eine einzeln ausgewählte Leistungsentität eines Gruppenmitglieds verwenden. Für eine Lampe mit herkömmlichem Bewegungsmelder kannst du so den vorgelagerten Leistungsmesser als Quelle für den Einschaltzustand verwenden. Bei einer Schwelle von 10 W zählt das Gerät ab genau 10 W mit.
+Neben dem Gerätenamen steht, mit welcher Anzahl das Mitglied zum Gesamtwert beiträgt. Aktiviere **Nur eingeschaltete Geräte**, um nur Mitglieder mit einem bestätigten Beitrag anzuzeigen. Der Schalter ist standardmäßig aus. Dein Browser merkt sich die Einstellung.
 
-Die Mitgliederübersicht markiert Geräte mit unbekanntem Einschaltzustand. Der Hinweis zeigt, ob die Einschalterkennung noch eingerichtet werden muss oder aktuell ein Messwert oder Schaltzustand fehlt. Der Sensor zählt die Geräte mit bestätigtem Einschaltzustand.
+Aktiviere beim Erstellen oder Bearbeiten der Gruppe **Einschalterkennung konfigurieren**. Pro Mitglied kannst du eine der folgenden Einstellungen wählen.
+
+- Unter **Ein/Aus-Entitäten je Gerät** wählst du das Mitglied und fügst Entitäten hinzu, die Schaltzustände als `on` und `off` melden, etwa Lichter, Schalter oder binäre Helfer. Ordne zum Beispiel die beiden `light`-Entitäten deiner Nachttischlampen der messenden Steckdose zu. Je nach Schaltzustand der Lampen trägt die Steckdose 0, 1 oder 2 zur Anzahl bei.
+- Unter **Leistungsschwellen** kannst du einen Leistungssensor eines ausgewählten Geräts oder eine einzeln ausgewählte Leistungsentität eines Gruppenmitglieds verwenden. Bei einer Lampe mit herkömmlichem Bewegungsmelder kannst du so den vorgelagerten Leistungsmesser nutzen. Mit einer Schwelle von 10 W zählt das Gerät ab genau 10 W einmal mit.
+
+Die Mitgliederübersicht markiert fehlende Messwerte oder Schaltzustände. Der Sensor zählt weiterhin die bestätigten Einschaltzustände. Leere beide Einstellungen für ein Mitglied, damit wieder seine eigenen Relais oder Lichter zählen.
 
 ### Gruppe bearbeiten oder entfernen
 

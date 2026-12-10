@@ -32,6 +32,9 @@ const messages = {
     unavailable: "Unavailable",
     autoRefresh: "Update automatically",
     limitEnergyDecimals: "Limit kWh to three decimal places",
+    onlyActive: "Show only active devices",
+    activeCount: "{count} on",
+    noActiveMembers: "No group members are counted as on.",
     sortBy: "Sort members by",
     sortOptions: {
       name: "Name (A–Z)",
@@ -54,7 +57,7 @@ const messages = {
     },
     issues: { missing: "Reading unavailable", pending: "Awaiting a meter report" },
     detectionIssues: {
-      unconfigured: "On/off state unknown. Set a power threshold if this device measures power.",
+      unconfigured: "On/off state unknown. Configure on/off entities or a power threshold for this device in the group settings.",
       unavailable: "On/off state unknown. A power reading or switch state is unavailable.",
     },
     empty: "No members are available in Home Assistant.",
@@ -78,6 +81,9 @@ const messages = {
     unavailable: "Nicht verfügbar",
     autoRefresh: "Automatisch aktualisieren",
     limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
+    onlyActive: "Nur eingeschaltete Geräte",
+    activeCount: "{count} eingeschaltet",
+    noActiveMembers: "Kein Gruppenmitglied zählt als eingeschaltet.",
     sortBy: "Mitglieder sortieren nach",
     sortOptions: {
       name: "Name (A–Z)",
@@ -103,7 +109,7 @@ const messages = {
       pending: "Zählerstandsmeldung steht aus",
     },
     detectionIssues: {
-      unconfigured: "Einschaltzustand unbekannt. Wenn das Gerät Leistung misst, kannst du in der Gruppe eine Leistungsschwelle festlegen.",
+      unconfigured: "Einschaltzustand unbekannt. Lege in den Gruppeneinstellungen Ein/Aus-Entitäten oder eine Leistungsschwelle für dieses Gerät fest.",
       unavailable: "Einschaltzustand unbekannt. Messwert oder Schaltzustand fehlt.",
     },
     empty: "In Home Assistant sind keine Gruppenmitglieder verfügbar.",
@@ -157,12 +163,15 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #request;
   #unsubscribe;
   #readings = [];
-  #detectionWarnings = [];
+  #memberDetection = [];
   #countEntityId;
+  #activeFilter;
+  #noActiveMembers;
   #displayedStates;
   #unitConversions;
   #autoRefresh;
   #limitEnergyDecimals;
+  #onlyActive;
   #sortBy;
   #ignoreNamePrefixes;
 
@@ -256,6 +265,23 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         .icon-label { display: inline-flex; align-items: center; gap: .5rem; max-width: 100%; }
         .icon-label ha-icon { flex: none; --mdc-icon-size: 1.25rem; }
         .reading { text-align: end; font-variant-numeric: tabular-nums; }
+        .device-heading {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: baseline;
+          justify-content: space-between;
+          gap: .15rem .75rem;
+        }
+        .device-active-count {
+          color: var(--secondary-text-color);
+          font-size: .875rem;
+          font-variant-numeric: tabular-nums;
+          white-space: nowrap;
+        }
+        .device-active-count[data-active] {
+          color: var(--primary-text-color);
+          font-weight: var(--ha-font-weight-medium, 500);
+        }
         .sensor-issue, .energy-note { color: var(--secondary-text-color); font-size: .875rem; }
         .sensor-issue { display: block; margin-block-start: .15rem; }
         .sensor-issue[hidden] { display: none; }
@@ -445,8 +471,10 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   /** Announce the current status and offer a retry when a button label is provided. */
   #showStatus(text, retryLabel) {
     this.#readings = [];
-    this.#detectionWarnings = [];
+    this.#memberDetection = [];
     this.#countEntityId = undefined;
+    this.#activeFilter = undefined;
+    this.#noActiveMembers = undefined;
     this.#tables = undefined;
     const status = document.createElement("p");
     status.setAttribute("role", "status");
@@ -464,7 +492,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render readings in the chosen order and keep the overview controls mounted. */
+  /** Render readings and member counts in order while keeping the controls mounted. */
   #showMembers(request) {
     const { text } = request;
     const {
@@ -481,7 +509,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#title.data = group.name;
     this.#tables.replaceChildren();
     this.#readings = [];
-    this.#detectionWarnings = [];
+    this.#memberDetection = [];
+    this.#noActiveMembers = undefined;
     this.#countEntityId = groupEntities?.active_devices;
     this.#unitConversions = unitConversions;
 
@@ -528,7 +557,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
     const sections = members.map((device) => ({
       id: device.id, device, sensors: byDevice.get(device.id),
-      showDetectionIssue: Boolean(this.#countEntityId),
+      showDetection: Boolean(this.#countEntityId),
     }));
     for (const sensor of standalone) {
       sections.push({ id: sensor.entity_id, sensors: [sensor] });
@@ -537,12 +566,19 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const ordered = this.#orderedSections(
       sections, request, request.group?.name_prefixes ?? namePrefixes,
     );
-    this.#appendSources(
+    const membersTable = this.#appendSources(
       text.members,
       ordered.filter(({ device }) => device),
       text,
       standalone.length ? undefined : text.empty,
     );
+    if (this.#memberDetection.length) {
+      this.#noActiveMembers = membersTable.createTBody();
+      this.#noActiveMembers.hidden = true;
+      const cell = this.#noActiveMembers.insertRow().insertCell();
+      cell.colSpan = membersTable.tHead.rows[0].cells.length;
+      cell.textContent = text.noActiveMembers;
+    }
     const orderedStandalone = ordered.flatMap(({ device, sensors }) => device ? [] : sensors);
     const active = orderedStandalone.filter(({ role }) => role !== "inactive");
     const inactive = orderedStandalone.filter(({ role }) => role === "inactive");
@@ -588,7 +624,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#main.append(this.#tables);
   }
 
-  /** Add the live update and precision controls above the reading tables. */
+  /** Add the live update, precision, and active-device controls above the tables. */
   #appendReadingSwitches(text) {
     const switches = document.createElement("div");
     switches.className = "reading-switches";
@@ -606,6 +642,17 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         this.#updateReadings();
       },
     );
+    this.#activeFilter = document.createElement("div");
+    this.#activeFilter.hidden = true;
+    this.#onlyActive = this.#appendSwitch(
+      this.#activeFilter, text.onlyActive, "only_active_devices", this.#onlyActive,
+      (checked) => {
+        this.#onlyActive = checked;
+        this.#updateMemberDetection(this.#displayedStates);
+      },
+      false,
+    );
+    switches.append(this.#activeFilter);
     this.#main.append(switches);
   }
 
@@ -799,7 +846,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return table;
   }
 
-  /** Render sensor readings and reserve space for each member's detection notice. */
+  /** Render member detection details and sensor readings, returning the new table. */
   #appendSources(title, sections, text, emptyText) {
     if (!sections.length && !emptyText) return;
 
@@ -812,23 +859,28 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       cell.colSpan = columns.length;
       cell.textContent = emptyText;
     }
-    for (const { device, sensors, showDetectionIssue } of sections) {
+    for (const { device, sensors, showDetection } of sections) {
       const body = table.createTBody();
       body.className = device ? "device-sensors" : "standalone-sensors";
       if (device) {
         const label = document.createElement("th");
         label.scope = "rowgroup";
         label.colSpan = columns.length;
-        label.append(this.#deviceLink(device));
-        if (showDetectionIssue) {
-          const element = document.createElement("span");
-          element.className = "sensor-issue";
-          element.hidden = true;
-          element.setAttribute("role", "status");
-          label.append(element);
-          this.#detectionWarnings.push({
-            deviceId: device.id, element, messages: text.detectionIssues,
-          });
+        const link = this.#deviceLink(device);
+        if (showDetection) {
+          const heading = document.createElement("div");
+          heading.className = "device-heading";
+          const countLabel = document.createElement("span");
+          countLabel.className = "device-active-count";
+          heading.append(link, countLabel);
+
+          const issueLabel = document.createElement("span");
+          issueLabel.className = "sensor-issue";
+          issueLabel.setAttribute("role", "status");
+          label.append(heading, issueLabel);
+          this.#memberDetection.push({ deviceId: device.id, body, countLabel, issueLabel, text });
+        } else {
+          label.append(link);
         }
         body.insertRow().append(label);
       }
@@ -836,6 +888,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         this.#appendSensor(body.insertRow(), sensor, text, showEntityNames);
       }
     }
+    return table;
   }
 
   /** Build an internal link to a device's standard Home Assistant page. */
@@ -920,7 +973,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#readings.push({ cell, entityId, conversion, unavailable });
   }
 
-  /** Update and remember readings and notices, or reformat the displayed snapshot. */
+  /** Update and remember readings and member states, or reformat the displayed snapshot. */
   #updateReadings(states, previousStates) {
     if (states) this.#displayedStates = states;
     for (const reading of this.#readings) {
@@ -947,20 +1000,34 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         attributes: conversion ? { unit_of_measurement: conversion.unit } : {},
       });
     }
-    if (states) this.#updateDetectionWarnings(states, previousStates);
+    this.#updateMemberDetection(this.#displayedStates, previousStates);
   }
 
-  /** Show the count sensor's current detection issues next to the affected members. */
-  #updateDetectionWarnings(states, previousStates) {
+  /** Update counts, detection notices, and filtering from the displayed sensor snapshot. */
+  #updateMemberDetection(states, previousStates) {
+    if (!this.#activeFilter) return;
     const entityId = this.#countEntityId;
-    if (!entityId) return;
-    const state = states[entityId];
+    const state = states?.[entityId];
     if (previousStates && previousStates[entityId] === state) return;
+    const counts = state?.attributes.active_device_counts;
     const issues = state?.attributes.device_detection_issues;
-    for (const { deviceId, element, messages } of this.#detectionWarnings) {
-      const message = messages[issues?.[deviceId]] ?? "";
-      element.textContent = message;
-      element.hidden = !message;
+    this.#activeFilter.hidden = !counts || !this.#memberDetection.length;
+    const filter = this.#onlyActive && !this.#activeFilter.hidden;
+    let hasActiveMembers = false;
+    for (const { deviceId, body, countLabel, issueLabel, text } of this.#memberDetection) {
+      const count = counts?.[deviceId] ?? 0;
+      const active = count > 0;
+      const issue = text.detectionIssues[issues?.[deviceId]] ?? "";
+      countLabel.textContent = text.activeCount.replace("{count}", String(count));
+      countLabel.hidden = !counts || (!active && Boolean(issue));
+      countLabel.toggleAttribute("data-active", active);
+      issueLabel.textContent = issue;
+      issueLabel.hidden = !issue;
+      body.hidden = filter && !active;
+      hasActiveMembers ||= active;
+    }
+    if (this.#noActiveMembers) {
+      this.#noActiveMembers.hidden = !filter || hasActiveMembers;
     }
   }
 }

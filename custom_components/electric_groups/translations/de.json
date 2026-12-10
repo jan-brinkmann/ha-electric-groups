@@ -38,11 +38,11 @@
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
-            "configure_power_thresholds": "Leistungsschwellen konfigurieren",
+            "configure_device_detection": "Einschalterkennung konfigurieren",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
-            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung.",
+            "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
             "import_history": "Verrechnet die bereits aufgezeichneten Energiestatistiken der ausgewählten Mitglieder."
           }
         },
@@ -55,16 +55,17 @@
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
             "rebuild_history": "Energiehistorie neu aufbauen",
-            "configure_power_thresholds": "Leistungsschwellen konfigurieren"
+            "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
-            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung."
+            "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle."
           }
         },
-        "power_thresholds": {
-          "title": "Einschaltzustand über Leistung bestimmen",
-          "description": "Wähle je Gerät einen Leistungssensor der Gruppe und eine Schwelle in Watt. Die Schwelle übernimmt für dieses Gerät die Einschalterkennung. Ab dem angegebenen Wert zählt es als eingeschaltet.",
+        "device_detection": {
+          "title": "Einschalterkennung konfigurieren",
+          "description": "Wähle je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle. Jede Entität mit dem Zustand `on` zählt einzeln. Mit einer Leistungsschwelle zählt das Gerät ab dem eingestellten Wert in Watt einmal. Ohne diese Angaben gilt der Relais- oder Lichtzustand des Geräts.",
           "data": {
+            "on_off_entities": "Ein/Aus-Entitäten je Gerät",
             "power_thresholds": "Leistungsschwellen"
           }
         },
@@ -83,9 +84,12 @@
         "empty_name": "Gib einen Namen für die Gruppe ein.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
         "threshold_requires_member_power": "Wähle eine Leistungsentität aus der Gruppenauswahl.",
-        "no_threshold_sources": "Füge der Gruppe zuerst ein Gerät mit Leistungssensor oder eine Leistungsentität eines Mitglieds hinzu.",
+        "no_detection_members": "Füge zuerst ein Gerät zur Gruppe hinzu oder wähle einen Sensor eines Gruppenmitglieds.",
         "duplicate_power_threshold": "Lege höchstens eine Leistungsschwelle je Gerät fest.",
         "invalid_power_threshold": "Gib eine endliche Schwelle in Watt ein.",
+        "select_detection_member": "Wähle ein Gerät aus den Gruppenmitgliedern.",
+        "invalid_on_off_entity": "Wähle vorhandene Ein/Aus-Entitäten.",
+        "conflicting_device_detection": "Wähle pro Gerät entweder Ein/Aus-Entitäten oder eine Leistungsschwelle.",
         "select_members": "Wähle mindestens ein kompatibles Gerät oder einen kompatiblen Sensor als Mitglied aus.",
         "history_requires_energy": "Für den Import muss die Gruppe mindestens eine Energieentität enthalten.",
         "history_requires_recorder": "Richte Recorder ein, bevor du Energiestatistiken importierst.",
@@ -111,12 +115,12 @@
             "devices": "Abzuziehende Geräte",
             "energy_entities": "Abzuziehende Energiesensoren",
             "power_entities": "Abzuziehende Leistungssensoren",
-            "configure_power_thresholds": "Leistungsschwellen konfigurieren",
+            "configure_device_detection": "Einschalterkennung konfigurieren",
             "base_device": "Basisgerät",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
-            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung.",
+            "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
             "import_history": "Verrechnet die bereits aufgezeichneten Energiestatistiken der ausgewählten Mitglieder."
           }
         },
@@ -130,16 +134,17 @@
             "power_entities": "Abzuziehende Leistungssensoren",
             "base_device": "Basisgerät",
             "rebuild_history": "Energiehistorie neu aufbauen",
-            "configure_power_thresholds": "Leistungsschwellen konfigurieren"
+            "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
-            "configure_power_thresholds": "Wähle im nächsten Schritt die Leistungsentitäten und Schwellen für die Einschalterkennung."
+            "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle."
           }
         },
-        "power_thresholds": {
-          "title": "Einschaltzustand über Leistung bestimmen",
-          "description": "Wähle je Gerät einen Leistungssensor der Gruppe und eine Schwelle in Watt. Die Schwelle übernimmt für dieses Gerät die Einschalterkennung. Ab dem angegebenen Wert zählt es als eingeschaltet.",
+        "device_detection": {
+          "title": "Einschalterkennung konfigurieren",
+          "description": "Wähle je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle. Jede Entität mit dem Zustand `on` zählt einzeln. Mit einer Leistungsschwelle zählt das Gerät ab dem eingestellten Wert in Watt einmal. Ohne diese Angaben gilt der Relais- oder Lichtzustand des Geräts.",
           "data": {
+            "on_off_entities": "Ein/Aus-Entitäten je Gerät",
             "power_thresholds": "Leistungsschwellen"
           }
         },
@@ -158,10 +163,13 @@
         "empty_name": "Gib einen Namen für die Gruppe ein.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
         "threshold_requires_member_power": "Wähle eine Leistungsentität aus der Gruppenauswahl.",
-        "no_threshold_sources": "Füge der Gruppe zuerst ein Gerät mit Leistungssensor oder eine Leistungsentität eines Mitglieds hinzu.",
+        "no_detection_members": "Füge zuerst ein Gerät zur Gruppe hinzu oder wähle einen Sensor eines Gruppenmitglieds.",
         "duplicate_power_threshold": "Lege höchstens eine Leistungsschwelle je Gerät fest.",
         "invalid_power_threshold": "Gib eine endliche Schwelle in Watt ein.",
-        "select_members": "Wähle mindestens ein Mitglied mit einer nutzbaren Messquelle, einem Schalter, einem Licht oder einer Leistungsschwelle.",
+        "select_detection_member": "Wähle ein Gerät aus den Gruppenmitgliedern.",
+        "invalid_on_off_entity": "Wähle vorhandene Ein/Aus-Entitäten.",
+        "conflicting_device_detection": "Wähle pro Gerät entweder Ein/Aus-Entitäten oder eine Leistungsschwelle.",
+        "select_members": "Wähle mindestens ein Mitglied mit einer nutzbaren Messquelle oder Einschalterkennung.",
         "history_requires_energy": "Für den Import muss die Gruppe mindestens eine Energieentität enthalten.",
         "history_requires_recorder": "Richte Recorder ein, bevor du Energiestatistiken importierst.",
         "history_requires_recorded_sensor": "Aktiviere den Energiesensor der Gruppe und stelle sicher, dass Recorder ihn aufzeichnet.",
@@ -175,6 +183,12 @@
     }
   },
   "selector": {
+    "on_off_entities": {
+      "fields": {
+        "device_id": { "name": "Gruppenmitglied" },
+        "entities": { "name": "Ein/Aus-Entitäten" }
+      }
+    },
     "power_thresholds": {
       "fields": {
         "entity_id": { "name": "Leistungssensor" },
@@ -213,6 +227,7 @@
       "active_devices": {
         "name": "Eingeschaltete Geräte",
         "state_attributes": {
+          "active_device_counts": { "name": "Anzahl je eingeschaltetem Gruppenmitglied" },
           "device_detection_issues": { "name": "Geräte mit unbekanntem Einschaltzustand" }
         }
       },

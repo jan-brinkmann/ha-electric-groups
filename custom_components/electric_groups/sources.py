@@ -17,6 +17,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import ATTR_DEVICE_CLASS, ATTR_UNIT_OF_MEASUREMENT, Platform
 from homeassistant.core import HomeAssistant, State, callback, split_entity_id
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
@@ -32,6 +33,20 @@ from .const import (
 )
 
 CONTROL_DOMAINS = (Platform.SWITCH, Platform.LIGHT)
+ON_OFF_DOMAINS = frozenset(
+    (
+        *CONTROL_DOMAINS,
+        Platform.BINARY_SENSOR,
+        Platform.FAN,
+        Platform.HUMIDIFIER,
+        Platform.REMOTE,
+        Platform.SIREN,
+        Platform.UPDATE,
+        "automation",
+        "input_boolean",
+        "script",
+    )
+)
 
 type SourceWeights = dict[str, int]
 
@@ -115,9 +130,10 @@ def device_controls(registry: er.EntityRegistry, device_id: str) -> list[str]:
 
 @callback
 def member_device_ids(
-    registry: er.EntityRegistry, data: Mapping[str, Any], *, is_difference: bool
+    hass: HomeAssistant, data: Mapping[str, Any], *, is_difference: bool
 ) -> set[str]:
-    """Resolve selected and metered members by device, excluding all base sources."""
+    """Resolve registered devices for selected members and exclude the base."""
+    registry = er.async_get(hass)
     members: set[str] = set()
     for device_id in data.get(CONF_DEVICES, ()):
         # A saved device ID can refer to multiple devices after a registry split.
@@ -137,7 +153,12 @@ def member_device_ids(
                 (bases if is_difference and weight > 0 else members).add(
                     entity.device_id
                 )
-    return members - bases
+    devices = dr.async_get(hass)
+    return {
+        device_id
+        for device_id in members - bases
+        if devices.async_get(device_id, include_composite_devices=False) is not None
+    }
 
 
 @callback
@@ -146,7 +167,7 @@ def member_power_entities(
 ) -> set[str]:
     """Find selected power sources assigned to non-base member devices."""
     registry = er.async_get(hass)
-    members = member_device_ids(registry, data, is_difference=is_difference)
+    members = member_device_ids(hass, data, is_difference=is_difference)
     power = SensorDeviceClass.POWER
     refs = set(data.get(CONF_POWER_ENTITIES, ())) | data[CONF_SOURCES][power].keys()
     # Whole-device selections also supply power for detection in energy-only groups.
