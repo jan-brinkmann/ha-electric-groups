@@ -1,8 +1,9 @@
 """Configure one Electric Groups integration and its group subentries."""
 
+from collections import Counter
 from collections.abc import Mapping
 from math import isfinite
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypedDict
 from uuid import uuid4
 
 import probatio as prob
@@ -20,7 +21,9 @@ from homeassistant.config_entries import (
     SubentryFlowResult,
 )
 from homeassistant.const import CONF_NAME, UnitOfPower
-from homeassistant.core import callback
+from homeassistant.core import callback, split_entity_id
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     BooleanSelector,
@@ -28,17 +31,20 @@ from homeassistant.helpers.selector import (
     EntitySelector,
     NumberSelector,
     ObjectSelector,
+    SelectOptionDict,
+    SelectSelector,
     TextSelector,
     TextSelectorConfig,
 )
 
 from .const import (
     CONF_BASE_DEVICE,
-    CONF_CONFIGURE_POWER_THRESHOLDS,
+    CONF_CONFIGURE_DEVICE_DETECTION,
     CONF_DEVICES,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
     CONF_NAME_PREFIXES,
+    CONF_ON_OFF_ENTITIES,
     CONF_POWER_THRESHOLDS,
     CONF_REBUILD_HISTORY,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
@@ -53,6 +59,7 @@ from .const import (
 from .name_prefixes import async_load_default_name_prefixes, parse_name_prefixes
 from .sources import (
     CONTROL_DOMAINS,
+    ON_OFF_DOMAINS,
     PowerThreshold,
     SourceWeights,
     device_controls,
@@ -68,6 +75,14 @@ SENSOR_FILTERS = [
 ]
 POWER_FILTER = {"domain": "sensor", "device_class": SensorDeviceClass.POWER}
 _CONF_CONFIRM_REBUILD = "confirm_rebuild"
+_STEP_DEVICE_DETECTION = "device_detection"
+
+
+class _OnOffSelection(TypedDict):
+    """Associate Home Assistant state entities with one group member."""
+
+    device_id: str
+    entities: list[str]
 
 
 class ElectricGroupsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -130,11 +145,11 @@ class ElectricGroupsOptionsFlow(OptionsFlow):
 
 
 class GroupFlow(ConfigSubentryFlow):
-    """Select devices, meter sources, and optional per-device power thresholds."""
+    """Select members, meter sources, and optional per-device detection inputs."""
 
     group_type: ClassVar[str]
-    _threshold_draft: dict[str, Any]
-    _threshold_rebuild_from: Mapping[str, Any] | None
+    _detection_draft: dict[str, Any]
+    _detection_rebuild_from: Mapping[str, Any] | None
     _rebuild_data: dict[str, Any]
     _rebuild_previous_data: Mapping[str, Any]
 
@@ -147,39 +162,38 @@ class GroupFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Edit a group's selections, thresholds, or recorded energy history."""
+        """Edit a group's selections, detection inputs, or recorded energy history."""
         return self._async_form(
             "reconfigure", user_input, self._get_reconfigure_subentry()
         )
 
-    async def async_step_power_thresholds(
+    async def async_step_device_detection(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Validate the thresholds and advance to any requested rebuild confirmation."""
-        data = self._threshold_draft.copy()
+        """Validate per-device detection before saving or confirming a rebuild."""
+        data = self._detection_draft.copy()
         subentry = (
             self._get_reconfigure_subentry()
             if self.source == SOURCE_RECONFIGURE
             else None
         )
-        rebuild = self._threshold_rebuild_from is not None
+        rebuild = self._detection_rebuild_from is not None
         if rebuild and (
-            subentry is None or subentry.data is not self._threshold_rebuild_from
+            subentry is None or subentry.data is not self._detection_rebuild_from
         ):
             return self.async_abort(reason="rebuild_group_changed")
         errors = self._async_validate_selections(data, subentry, rebuild=rebuild)
-        power_entities = member_power_entities(
-            self.hass, data, is_difference=self.group_type == GROUP_DIFFERENCE
-        )
-        if not power_entities and not errors:
-            errors[CONF_CONFIGURE_POWER_THRESHOLDS] = "no_threshold_sources"
+        is_difference = self.group_type == GROUP_DIFFERENCE
+        members = member_device_ids(self.hass, data, is_difference=is_difference)
+        if not members and not errors:
+            errors[CONF_CONFIGURE_DEVICE_DETECTION] = "no_detection_members"
         if errors:
             return self.async_show_form(
                 step_id="user" if subentry is None else SOURCE_RECONFIGURE,
                 data_schema=self._async_schema(
                     data
                     | {
-                        CONF_CONFIGURE_POWER_THRESHOLDS: True,
+                        CONF_CONFIGURE_DEVICE_DETECTION: True,
                         CONF_REBUILD_HISTORY: rebuild,
                     },
                     subentry is None,
@@ -187,18 +201,29 @@ class GroupFlow(ConfigSubentryFlow):
                 errors=errors,
             )
 
-        if user_input is None:
-            choices = list(data[CONF_POWER_THRESHOLDS].values())
-        else:
-            choices = user_input.get(CONF_POWER_THRESHOLDS, [])
+        power_entities = member_power_entities(
+            self.hass, data, is_difference=is_difference
+        )
+        on_off_entities = self._async_on_off_entity_ids()
+        if user_input is not None:
             data[CONF_POWER_THRESHOLDS] = self._async_power_thresholds(
-                power_entities, choices, errors
+                power_entities, user_input.get(CONF_POWER_THRESHOLDS, []), errors
             )
+            data[CONF_ON_OFF_ENTITIES] = self._async_on_off_assignments(
+                members,
+                on_off_entities,
+                user_input.get(CONF_ON_OFF_ENTITIES, []),
+                errors,
+            )
+            if data[CONF_POWER_THRESHOLDS].keys() & data[CONF_ON_OFF_ENTITIES].keys():
+                errors[CONF_ON_OFF_ENTITIES] = "conflicting_device_detection"
             if not self._async_has_usable_members(data):
                 errors.setdefault("base", "select_members")
             if not errors:
                 return self._async_save_group(data, subentry, rebuild=rebuild)
-        return self._async_threshold_form(power_entities, choices, errors)
+        return self._async_detection_form(
+            members, power_entities, on_off_entities, errors, user_input=user_input
+        )
 
     async def async_step_confirm_rebuild(
         self, user_input: dict[str, Any] | None = None
@@ -259,27 +284,43 @@ class GroupFlow(ConfigSubentryFlow):
             )
             errors = self._async_validate_selections(data, subentry, rebuild=rebuild)
             data[CONF_POWER_THRESHOLDS] = {}
-            saved_thresholds = previous.get(CONF_POWER_THRESHOLDS, {})
-            configure_thresholds = user_input.get(
-                CONF_CONFIGURE_POWER_THRESHOLDS, False
-            )
-            if not errors and (configure_thresholds or saved_thresholds):
-                power_entities = member_power_entities(
-                    self.hass, data, is_difference=self.group_type == GROUP_DIFFERENCE
+            data[CONF_ON_OFF_ENTITIES] = {}
+            configure_detection = user_input.get(CONF_CONFIGURE_DEVICE_DETECTION, False)
+            if not errors:
+                is_difference = self.group_type == GROUP_DIFFERENCE
+                members = member_device_ids(
+                    self.hass, data, is_difference=is_difference
                 )
-                data[CONF_POWER_THRESHOLDS] = self._async_retain_thresholds(
-                    saved_thresholds, power_entities
-                )
-                if configure_thresholds:
-                    if power_entities:
-                        self._threshold_draft = data
-                        self._threshold_rebuild_from = previous if rebuild else None
-                        return self._async_threshold_form(
+                saved_on_off = previous.get(CONF_ON_OFF_ENTITIES, {})
+                data[CONF_ON_OFF_ENTITIES] = {
+                    device_id: entities
+                    for device_id, entities in saved_on_off.items()
+                    if device_id in members and entities
+                }
+                saved_thresholds = previous.get(CONF_POWER_THRESHOLDS, {})
+                if saved_thresholds or configure_detection:
+                    power_entities = member_power_entities(
+                        self.hass, data, is_difference=is_difference
+                    )
+                    retained = self._async_retain_thresholds(
+                        saved_thresholds, power_entities
+                    )
+                    data[CONF_POWER_THRESHOLDS] = {
+                        device_id: threshold
+                        for device_id, threshold in retained.items()
+                        if device_id not in data[CONF_ON_OFF_ENTITIES]
+                    }
+                    if configure_detection and members:
+                        self._detection_draft = data
+                        self._detection_rebuild_from = previous if rebuild else None
+                        return self._async_detection_form(
+                            members,
                             power_entities,
-                            list(data[CONF_POWER_THRESHOLDS].values()),
+                            self._async_on_off_entity_ids(),
                             errors,
                         )
-                    errors[CONF_CONFIGURE_POWER_THRESHOLDS] = "no_threshold_sources"
+                    if configure_detection:
+                        errors[CONF_CONFIGURE_DEVICE_DETECTION] = "no_detection_members"
             if not self._async_has_usable_members(data):
                 errors.setdefault("base", "select_members")
             if not errors:
@@ -295,7 +336,7 @@ class GroupFlow(ConfigSubentryFlow):
 
     @callback
     def _async_schema(self, existing: Mapping[str, Any], creating: bool) -> prob.Schema:
-        """Render current member pickers and the history and threshold options."""
+        """Render member pickers and the history and detection options."""
         registry = er.async_get(self.hass)
         suggested = dict(existing)
         for key in ENTITY_FIELDS:
@@ -331,7 +372,7 @@ class GroupFlow(ConfigSubentryFlow):
             )
         history_field = CONF_IMPORT_HISTORY if creating else CONF_REBUILD_HISTORY
         schema[prob.Optional(history_field, default=False)] = BooleanSelector()
-        schema[prob.Optional(CONF_CONFIGURE_POWER_THRESHOLDS, default=False)] = (
+        schema[prob.Optional(CONF_CONFIGURE_DEVICE_DETECTION, default=False)] = (
             BooleanSelector()
         )
         return self.add_suggested_values_to_schema(
@@ -340,21 +381,129 @@ class GroupFlow(ConfigSubentryFlow):
         )
 
     @callback
-    def _async_threshold_form(
-        self,
-        power_entities: set[str],
-        choices: list[PowerThreshold],
-        errors: dict[str, str],
-    ) -> SubentryFlowResult:
-        """Show threshold controls with a picker limited to selected member entities."""
-        registry = er.async_get(self.hass)
-        suggestions = [
-            {**choice, "entity_id": entity.entity_id}
-            for choice in choices
-            if (entity := registry.async_get(choice["entity_id"])) is not None
-            and entity.entity_id in power_entities
+    def _async_member_options(self, members: set[str]) -> list[SelectOptionDict]:
+        """Disambiguate matching device names by effective area and registry ID."""
+        devices = dr.async_get(self.hass)
+        areas = ar.async_get(self.hass)
+        entries = [
+            device
+            for device_id in sorted(members)
+            if (device := devices.async_get(device_id, include_composite_devices=False))
+            is not None
         ]
-        selector = ObjectSelector(
+        labels = {
+            device.id: device.name_by_user or device.name or device.id
+            for device in entries
+        }
+        name_counts = Counter(label.casefold() for label in labels.values())
+        for device in entries:
+            name = labels[device.id]
+            if (
+                name_counts[name.casefold()] > 1
+                and (area_id := dr.async_get_effective_area_id(self.hass, device))
+                is not None
+                and (area := areas.async_get_area(area_id)) is not None
+            ):
+                labels[device.id] = f"{name} ({area.name})"
+
+        label_counts = Counter(label.casefold() for label in labels.values())
+        options: list[SelectOptionDict] = []
+        for device_id, label in labels.items():
+            if label_counts[label.casefold()] > 1:
+                suffix = f" [{device_id}]"
+                while label.casefold() in label_counts:
+                    label += suffix
+            options.append({"value": device_id, "label": label})
+        return options
+
+    @callback
+    def _async_detection_form(
+        self,
+        members: set[str],
+        power_entities: set[str],
+        on_off_entities: set[str],
+        errors: dict[str, str],
+        *,
+        user_input: dict[str, Any] | None = None,
+    ) -> SubentryFlowResult:
+        """Offer threshold sensors and on/off assignments for current members."""
+        registry = er.async_get(self.hass)
+        if user_input is None:
+            draft = self._detection_draft
+            user_input = {
+                CONF_POWER_THRESHOLDS: list(draft[CONF_POWER_THRESHOLDS].values()),
+                CONF_ON_OFF_ENTITIES: [
+                    {"device_id": device_id, "entities": refs}
+                    for device_id, refs in draft[CONF_ON_OFF_ENTITIES].items()
+                ],
+            }
+        schema = {
+            prob.Optional(CONF_ON_OFF_ENTITIES): ObjectSelector(
+                {
+                    "multiple": True,
+                    "translation_key": CONF_ON_OFF_ENTITIES,
+                    "label_field": "device_id",
+                    "description_field": "entities",
+                    "fields": {
+                        "device_id": {
+                            "required": True,
+                            "selector": SelectSelector(
+                                {
+                                    "mode": "dropdown",
+                                    "sort": True,
+                                    "options": self._async_member_options(members),
+                                }
+                            ),
+                        },
+                        "entities": {
+                            "required": True,
+                            "selector": EntitySelector(
+                                {
+                                    "multiple": True,
+                                    "filter": {"domain": sorted(ON_OFF_DOMAINS)},
+                                    "include_entities": sorted(on_off_entities),
+                                }
+                            ),
+                        },
+                    },
+                }
+            )
+        }
+        suggestions = {
+            CONF_ON_OFF_ENTITIES: [
+                {
+                    **choice,
+                    "entities": [
+                        er.async_resolve_entity_id(registry, ref) or ref
+                        for ref in choice["entities"]
+                    ],
+                }
+                for choice in user_input.get(CONF_ON_OFF_ENTITIES, [])
+            ],
+            CONF_POWER_THRESHOLDS: [
+                {**choice, "entity_id": entity.entity_id}
+                for choice in user_input.get(CONF_POWER_THRESHOLDS, [])
+                if (entity := registry.async_get(choice["entity_id"])) is not None
+                and entity.entity_id in power_entities
+            ],
+        }
+        if power_entities:
+            schema[prob.Optional(CONF_POWER_THRESHOLDS)] = self._threshold_selector(
+                power_entities
+            )
+        return self.async_show_form(
+            step_id=_STEP_DEVICE_DETECTION,
+            data_schema=self.add_suggested_values_to_schema(
+                prob.Schema(schema), suggestions
+            ),
+            errors=errors,
+            last_step=self._detection_rebuild_from is None,
+        )
+
+    @staticmethod
+    def _threshold_selector(power_entities: set[str]) -> ObjectSelector:
+        """Limit each threshold to a selected member's power sensor."""
+        return ObjectSelector(
             {
                 "multiple": True,
                 "translation_key": CONF_POWER_THRESHOLDS,
@@ -378,15 +527,6 @@ class GroupFlow(ConfigSubentryFlow):
                     },
                 },
             }
-        )
-        return self.async_show_form(
-            step_id=CONF_POWER_THRESHOLDS,
-            data_schema=self.add_suggested_values_to_schema(
-                prob.Schema({prob.Optional(CONF_POWER_THRESHOLDS): selector}),
-                {CONF_POWER_THRESHOLDS: suggestions},
-            ),
-            errors=errors,
-            last_step=self._threshold_rebuild_from is None,
         )
 
     @callback
@@ -562,19 +702,70 @@ class GroupFlow(ConfigSubentryFlow):
         return thresholds
 
     @callback
+    def _async_on_off_entity_ids(self) -> set[str]:
+        """Resolve existing binary entities and keep offline selections editable."""
+        registry = er.async_get(self.hass)
+        eligible = set(self.hass.states.async_entity_ids(ON_OFF_DOMAINS))
+        for entity in registry.entities.values():
+            if entity.domain in ON_OFF_DOMAINS:
+                if entity.disabled:
+                    eligible.discard(entity.entity_id)
+                else:
+                    eligible.add(entity.entity_id)
+        eligible.update(
+            entity_id or ref
+            for refs in self._detection_draft[CONF_ON_OFF_ENTITIES].values()
+            for ref in refs
+            if (entity_id := er.async_resolve_entity_id(registry, ref)) is None
+            or split_entity_id(entity_id)[0] in ON_OFF_DOMAINS
+        )
+        return eligible
+
+    @callback
+    def _async_on_off_assignments(
+        self,
+        members: set[str],
+        on_off_entities: set[str],
+        choices: list[_OnOffSelection],
+        errors: dict[str, str],
+    ) -> dict[str, list[str]]:
+        """Validate member assignments and store each entity by its stable reference."""
+        registry = er.async_get(self.hass)
+        assignments: dict[str, dict[str, None]] = {}
+        for choice in choices:
+            device_id = choice["device_id"]
+            if device_id not in members:
+                errors[CONF_ON_OFF_ENTITIES] = "select_detection_member"
+                return {}
+            for ref in choice["entities"]:
+                entity_id = er.async_resolve_entity_id(registry, ref) or ref
+                if entity_id not in on_off_entities:
+                    errors[CONF_ON_OFF_ENTITIES] = "invalid_on_off_entity"
+                    return {}
+                assignments.setdefault(device_id, {})[
+                    entity_reference(registry, entity_id)
+                ] = None
+        return {device_id: list(refs) for device_id, refs in assignments.items()}
+
+    @callback
     def _async_has_usable_members(self, data: Mapping[str, Any]) -> bool:
         """Require a member that contributes a group reading or an on state."""
         is_difference = self.group_type == GROUP_DIFFERENCE
         member_weight = -1 if is_difference else 1
-        if data[CONF_POWER_THRESHOLDS] or any(
-            member_weight in weights.values() for weights in data[CONF_SOURCES].values()
+        if (
+            data[CONF_POWER_THRESHOLDS]
+            or data[CONF_ON_OFF_ENTITIES]
+            or any(
+                member_weight in weights.values()
+                for weights in data[CONF_SOURCES].values()
+            )
         ):
             return True
         registry = er.async_get(self.hass)
         return any(
             device_controls(registry, device_id)
             for device_id in member_device_ids(
-                registry, data, is_difference=is_difference
+                self.hass, data, is_difference=is_difference
             )
         )
 

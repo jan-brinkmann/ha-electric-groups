@@ -38,11 +38,11 @@
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
-            "configure_power_thresholds": "Configure power thresholds",
+            "configure_device_detection": "Configure on/off detection",
             "import_history": "Import energy history"
           },
           "data_description": {
-            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step.",
+            "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
             "import_history": "Combine the energy statistics already recorded for the selected members."
           }
         },
@@ -55,16 +55,17 @@
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
             "rebuild_history": "Rebuild energy history",
-            "configure_power_thresholds": "Configure power thresholds"
+            "configure_device_detection": "Configure on/off detection"
           },
           "data_description": {
-            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step."
+            "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step."
           }
         },
-        "power_thresholds": {
-          "title": "Detect on states using power",
-          "description": "Choose a power sensor from the group and a threshold in watts per device. The threshold overrides its switch and light states. The device counts as on at or above that value.",
+        "device_detection": {
+          "title": "Configure on/off detection",
+          "description": "Choose on/off entities or a power threshold per device. Each entity in the `on` state counts separately. A device with a threshold counts once at or above the specified value in watts. By default, the device uses the state of its own relays or lights.",
           "data": {
+            "on_off_entities": "On/off entities per device",
             "power_thresholds": "Power thresholds"
           }
         },
@@ -83,9 +84,12 @@
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
         "threshold_requires_member_power": "Choose a power sensor included in the group.",
-        "no_threshold_sources": "First add a device with a power sensor or select a power sensor on a member device.",
+        "no_detection_members": "First add a device to the group or select a sensor on a member device.",
         "duplicate_power_threshold": "Set at most one power threshold per device.",
         "invalid_power_threshold": "Enter a finite threshold in watts.",
+        "select_detection_member": "Choose a device from the group members.",
+        "invalid_on_off_entity": "Choose existing on/off entities.",
+        "conflicting_device_detection": "Choose either on/off entities or a power threshold per device.",
         "select_members": "Select at least one compatible member device or sensor.",
         "history_requires_energy": "The group needs at least one energy entity to import history.",
         "history_requires_recorder": "Set up Recorder before importing energy statistics.",
@@ -111,12 +115,12 @@
             "devices": "Devices to subtract",
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
-            "configure_power_thresholds": "Configure power thresholds",
+            "configure_device_detection": "Configure on/off detection",
             "base_device": "Base device",
             "import_history": "Import energy history"
           },
           "data_description": {
-            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step.",
+            "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
             "import_history": "Combine the energy statistics already recorded for the selected members."
           }
         },
@@ -130,16 +134,17 @@
             "power_entities": "Power sensors to subtract",
             "base_device": "Base device",
             "rebuild_history": "Rebuild energy history",
-            "configure_power_thresholds": "Configure power thresholds"
+            "configure_device_detection": "Configure on/off detection"
           },
           "data_description": {
-            "configure_power_thresholds": "Choose power sensors and on thresholds in the next step."
+            "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step."
           }
         },
-        "power_thresholds": {
-          "title": "Detect on states using power",
-          "description": "Choose a power sensor from the group and a threshold in watts per device. The threshold overrides its switch and light states. The device counts as on at or above that value.",
+        "device_detection": {
+          "title": "Configure on/off detection",
+          "description": "Choose on/off entities or a power threshold per device. Each entity in the `on` state counts separately. A device with a threshold counts once at or above the specified value in watts. By default, the device uses the state of its own relays or lights.",
           "data": {
+            "on_off_entities": "On/off entities per device",
             "power_thresholds": "Power thresholds"
           }
         },
@@ -158,10 +163,13 @@
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
         "threshold_requires_member_power": "Choose a power sensor included in the group.",
-        "no_threshold_sources": "First add a device with a power sensor or select a power sensor on a member device.",
+        "no_detection_members": "First add a device to the group or select a sensor on a member device.",
         "duplicate_power_threshold": "Set at most one power threshold per device.",
         "invalid_power_threshold": "Enter a finite threshold in watts.",
-        "select_members": "Select at least one member with a usable meter, a switch, a light, or a power threshold.",
+        "select_detection_member": "Choose a device from the group members.",
+        "invalid_on_off_entity": "Choose existing on/off entities.",
+        "conflicting_device_detection": "Choose either on/off entities or a power threshold per device.",
+        "select_members": "Select at least one member with a usable meter or on/off detection input.",
         "history_requires_energy": "The group needs at least one energy entity to import history.",
         "history_requires_recorder": "Set up Recorder before importing energy statistics.",
         "history_requires_recorded_sensor": "Enable the group energy sensor and make sure Recorder records it.",
@@ -175,6 +183,12 @@
     }
   },
   "selector": {
+    "on_off_entities": {
+      "fields": {
+        "device_id": { "name": "Group member" },
+        "entities": { "name": "On/off entities" }
+      }
+    },
     "power_thresholds": {
       "fields": {
         "entity_id": { "name": "Power sensor" },
@@ -213,6 +227,7 @@
       "active_devices": {
         "name": "Active devices",
         "state_attributes": {
+          "active_device_counts": { "name": "Count per active group member" },
           "device_detection_issues": { "name": "Devices with unknown on/off states" }
         }
       },

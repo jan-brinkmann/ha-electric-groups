@@ -71,11 +71,11 @@ A sum group sensor is unavailable if you select no entities for that measurement
 
 The configuration link under **Device info** on the group device page opens the members overview. The tables show group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation and any notices about missing values or pending meter reports. The base device of a difference group and sensors without a device have separate tables. Select a device name to open its page, or select **Energy** or **Power** beneath it to open the corresponding entity. The measurements under **Group readings** also link to their entities. For sensors without a device, select the sensor name.
 
-The **Update automatically** switch is on by default. Turn it off to freeze the displayed readings and notices. Turn it back on to see the latest values immediately.
+The **Update automatically** switch is on by default. Turn it off to freeze the displayed readings, on/off states, and notices. Turn it back on to see the latest values immediately.
 
 The **Limit kWh to three decimal places** switch is on by default and rounds kWh readings in these tables as needed, with ties rounded away from zero. Your browser remembers both settings.
 
-Use **Sort members by** to sort devices and standalone sensors by name, power, or energy. Power and energy sort highest first using the sum of each device's available readings that contribute to the group for that measurement. The base device in a difference group appears above the other members. The page sorts on load, when you choose a sort order, or when you select **Sort again**. Automatic updates refresh readings and notices while keeping the order in place. If updates are paused, sorting uses the readings you see.
+Use **Sort members by** to sort devices and standalone sensors by name, power, or energy. Power and energy sort highest first using the sum of each device's available readings that contribute to the group for that measurement. The base device in a difference group appears above the other members. The page sorts on load, when you choose a sort order, or when you select **Sort again**. The chosen order applies to visible members during automatic updates. If updates are paused, sorting uses the readings you see.
 
 Turn on **Ignore name prefixes** to sort `MQTT Bathroom` under B (for Bathroom). The switch is off by default. Your browser remembers the switch and sort order for your user. Edit the shared **Name prefixes** list under **Settings → Devices & services → Electric Groups → Configure**. Enter prefixes on separate lines or separate them with commas.
 
@@ -85,11 +85,16 @@ The **Deviation** diagnostic sensor is disabled by default. You can enable it un
 
 ### Active devices
 
-The **Active devices** sensor appears on the group device page and in the members overview. Each member counts once when at least one of its relays or lights is on. You can also add devices with a switch or light and no meter. A difference group's base device never counts.
+The **Active devices** sensor appears on the group device page and in the members overview. By default, a member counts once when at least one of its own relays or lights is on. You can also add devices with a switch or light and no meter. A difference group counts its subtracting members only.
 
-Enable **Configure power thresholds** when creating or editing a group. The next step offers power sensors from devices selected as a whole and individually selected power entities assigned to group members. For a light with a conventional motion detector, you can use the upstream power meter to detect whether the light is on. A threshold of 10 W counts the device starting at exactly 10 W.
+Each member's count appears next to its device name. Turn on **Show only active devices** to see members with a confirmed contribution to the total. The switch is off by default. Your browser remembers the setting.
 
-The members overview marks devices with unknown on/off states. Each notice tells you whether detection needs to be configured or a power reading or switch state is currently unavailable. The sensor counts devices confirmed to be on.
+Enable **Configure on/off detection** when creating or editing a group. You can choose one of these settings for each member.
+
+- Under **On/off entities per device**, select the member and add entities that report `on` and `off` states, such as lights, switches, or binary helpers. For example, assign both bedside lamps' `light` entities to their metering plug to count 0, 1, or 2 as the lamps switch on and off.
+- Under **Power thresholds**, use a power sensor from a selected device or an individually selected power entity on a member. For a light with a conventional motion detector, a 10 W threshold on the upstream meter counts the device once from exactly 10 W.
+
+The members overview flags missing readings or states while the sensor continues to count confirmed on states. Clear both settings for a member to use its own relays or lights again.
 
 ### Edit or remove a group
 

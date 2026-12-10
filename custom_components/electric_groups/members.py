@@ -17,6 +17,7 @@ from .const import (
     ACTIVE_DEVICES,
     CONF_BASE_DEVICE,
     CONF_NAME_PREFIXES,
+    CONF_POWER_THRESHOLDS,
     CONF_SOURCES,
     DEVIATION,
     DOMAIN,
@@ -186,7 +187,7 @@ def _async_members(
     )
     sensors = _async_member_sensors(entities, entry, group)
     member_ids = member_device_ids(
-        entities, group.data, is_difference=group.subentry_type == GROUP_DIFFERENCE
+        hass, group.data, is_difference=group.subentry_type == GROUP_DIFFERENCE
     )
     members = [
         _device_details(member)
@@ -242,30 +243,62 @@ def _async_subscribe_members(
     group: ConfigSubentry,
     device: dr.DeviceEntry,
 ) -> None:
-    """Publish changes to source statuses, shared prefixes, or the count link."""
+    """Publish roster, source status, count link, and prefix changes."""
     group_id = group.subentry_id
     entities = er.async_get(hass)
     count_unique_id = f"{group_id}_{ACTIVE_DEVICES}"
+    displayed_devices: set[str] = set()
 
     @callback
-    def send_members(
-        _event: Event[er.EventEntityRegistryUpdatedData] | None = None,
-    ) -> None:
+    def send_members(_event: Event | None = None) -> None:
         """Publish the current overview or signal that the group was removed."""
         current = entry.subentries.get(group_id)
-        connection.send_event(
-            msg_id, _async_members(hass, entry, current, device) if current else None
+        overview = _async_members(hass, entry, current, device) if current else None
+        displayed_devices.clear()
+        if overview is not None:
+            displayed_devices.update(member["id"] for member in overview["members"])
+            if (base := overview["base"]) is not None:
+                displayed_devices.add(base["id"])
+        connection.send_event(msg_id, overview)
+
+    @callback
+    def entity_updated(data: er.EventEntityRegistryUpdatedData) -> bool:
+        """Match count link updates and reassignment of the group's selected meters."""
+        if data["action"] != "update":
+            return False
+        entity_id = data["entity_id"]
+        old_entity_id = data.get("old_entity_id")
+        changes = data["changes"]
+        if (
+            old_entity_id is not None or "disabled_by" in changes
+        ) and entity_id == entities.async_get_entity_id(
+            "sensor", DOMAIN, count_unique_id
+        ):
+            return True
+        if (
+            "device_id" not in changes
+            or (current := entry.subentries.get(group_id)) is None
+        ):
+            return False
+
+        refs = {entity_id}
+        if old_entity_id is not None:
+            refs.add(old_entity_id)
+        if (entity := entities.async_get(entity_id)) is not None:
+            refs.add(entity.id)
+        return any(
+            not refs.isdisjoint(current.data[CONF_SOURCES][kind])
+            or not refs.isdisjoint(current.data.get(field, ()))
+            for field, kind in ENTITY_FIELDS.items()
+        ) or any(
+            threshold["entity_id"] in refs
+            for threshold in current.data.get(CONF_POWER_THRESHOLDS, {}).values()
         )
 
     @callback
-    def count_link_changed(data: er.EventEntityRegistryUpdatedData) -> bool:
-        """Identify renames and enablement changes of this group's count entity."""
-        return (
-            data["action"] == "update"
-            and ("old_entity_id" in data or "disabled_by" in data["changes"])
-            and data["entity_id"]
-            == entities.async_get_entity_id("sensor", DOMAIN, count_unique_id)
-        )
+    def device_removed(data: dr.EventDeviceRegistryUpdatedData) -> bool:
+        """Match removals of devices that the overview currently displays."""
+        return data["action"] == "remove" and data["device_id"] in displayed_devices
 
     disconnect = [
         async_dispatcher_connect(
@@ -277,7 +310,14 @@ def _async_subscribe_members(
         hass.bus.async_listen(
             er.EVENT_ENTITY_REGISTRY_UPDATED,
             send_members,
-            event_filter=count_link_changed,
+            event_filter=entity_updated,
+        )
+    )
+    disconnect.append(
+        hass.bus.async_listen(
+            dr.EVENT_DEVICE_REGISTRY_UPDATED,
+            send_members,
+            event_filter=device_removed,
         )
     )
     disconnect.append(

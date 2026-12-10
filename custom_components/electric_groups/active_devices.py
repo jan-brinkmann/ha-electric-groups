@@ -1,4 +1,4 @@
-"""Count the group members known to be switched on."""
+"""Count active members and their explicitly assigned on/off entities."""
 
 from collections.abc import Callable
 from math import isclose
@@ -15,7 +15,8 @@ from homeassistant.const import (
     STATE_ON,
     UnitOfPower,
 )
-from homeassistant.core import Event, callback
+from homeassistant.core import Event, callback, split_entity_id
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import (
@@ -25,7 +26,9 @@ from homeassistant.helpers.event import (
 
 from .const import (
     ACTIVE_DEVICES,
+    ATTR_ACTIVE_DEVICE_COUNTS,
     ATTR_DEVICE_DETECTION_ISSUES,
+    CONF_ON_OFF_ENTITIES,
     CONF_POWER_THRESHOLDS,
     CONF_SOURCES,
     ENTITY_FIELDS,
@@ -33,6 +36,7 @@ from .const import (
 )
 from .sources import (
     CONTROL_DOMAINS,
+    ON_OFF_DOMAINS,
     PowerThreshold,
     device_controls,
     member_device_ids,
@@ -43,7 +47,7 @@ _MEMBERSHIP_CHANGES = {"device_id", "disabled_by", "entity_category"}
 
 
 class GroupActiveDevicesSensor(SensorEntity):
-    """Publish the active-member count and identify members with unknown states."""
+    """Publish the total, each active member's contribution, and detection issues."""
 
     _attr_has_entity_name = True
     _attr_icon = "mdi:power-plug"
@@ -52,6 +56,7 @@ class GroupActiveDevicesSensor(SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 0
     _attr_translation_key = ACTIVE_DEVICES
+    _unrecorded_attributes = frozenset({ATTR_ACTIVE_DEVICE_COUNTS})
 
     def __init__(self, group: ConfigSubentry, device_info: DeviceInfo) -> None:
         """Keep the saved membership and overrides for this group's lifetime."""
@@ -62,15 +67,20 @@ class GroupActiveDevicesSensor(SensorEntity):
         self._thresholds: dict[str, PowerThreshold] = group.data.get(
             CONF_POWER_THRESHOLDS, {}
         )
+        self._on_off_entities: dict[str, list[str]] = group.data.get(
+            CONF_ON_OFF_ENTITIES, {}
+        )
         self._source_refs: set[str] = set().union(
             *group.data[CONF_SOURCES].values(),
             *(group.data.get(field, ()) for field in ENTITY_FIELDS),
             (threshold["entity_id"] for threshold in self._thresholds.values()),
+            *self._on_off_entities.values(),
         )
         self._member_ids: set[str] = set()
         self._watched_entity_ids: set[str] = set()
         self._controls: dict[str, list[str]] = {}
         self._power_inputs: dict[str, tuple[str, float]] = {}
+        self._on_off_inputs: dict[str, set[str]] = {}
         self._input_issues: dict[str, str] = {}
         self._unsub_states: Callable[[], None] | None = None
 
@@ -81,6 +91,11 @@ class GroupActiveDevicesSensor(SensorEntity):
         self.async_on_remove(
             self.hass.bus.async_listen(
                 er.EVENT_ENTITY_REGISTRY_UPDATED, self._async_registry_changed
+            )
+        )
+        self.async_on_remove(
+            self.hass.bus.async_listen(
+                dr.EVENT_DEVICE_REGISTRY_UPDATED, self._async_device_removed
             )
         )
         self._async_subscribe()
@@ -95,11 +110,16 @@ class GroupActiveDevicesSensor(SensorEntity):
 
     @callback
     def _async_subscribe(self) -> None:
-        """Resolve the current controls and threshold entities for group members."""
+        """Resolve the current controls, threshold sensors, and on/off entities."""
         registry = er.async_get(self.hass)
         self._member_ids = member_device_ids(
-            registry, self._data, is_difference=self._is_difference
+            self.hass, self._data, is_difference=self._is_difference
         )
+        explicit_members = {
+            device_id
+            for device_id in self._member_ids
+            if self._on_off_entities.get(device_id)
+        }
         current_thresholds: dict[str, tuple[er.RegistryEntry, float]] = {}
         for saved_device_id, threshold in self._thresholds.items():
             entity = registry.async_get(threshold["entity_id"])
@@ -107,15 +127,16 @@ class GroupActiveDevicesSensor(SensorEntity):
                 entity is None
                 or (device_id := entity.device_id) is None
                 or device_id not in self._member_ids
+                or device_id in explicit_members
             ):
                 continue
             # If overrides converge on one member, prefer its own saved threshold.
             if device_id == saved_device_id or device_id not in current_thresholds:
                 current_thresholds[device_id] = entity, threshold["watts"]
 
-        # A saved override still suppresses relay detection if the sensor disappears.
+        # A saved override still suppresses relay detection if its inputs disappear.
         switchable_members = self._member_ids.difference(
-            self._thresholds, current_thresholds
+            self._thresholds, current_thresholds, explicit_members
         )
         self._controls = {
             device_id: controls
@@ -132,13 +153,32 @@ class GroupActiveDevicesSensor(SensorEntity):
             if device_id in switchable_members
             else "unavailable"
             for device_id in self._member_ids.difference(
-                self._controls, self._power_inputs
+                self._controls, self._power_inputs, explicit_members
             )
         }
 
         inputs = {entity_id for entity_id, _ in self._power_inputs.values()}.union(
             *self._controls.values()
         )
+        self._on_off_inputs = {}
+        for device_id in explicit_members:
+            entity_ids: set[str] = set()
+            for ref in self._on_off_entities[device_id]:
+                entity_id = er.async_resolve_entity_id(registry, ref)
+                if (
+                    entity_id is None
+                    or split_entity_id(entity_id)[0] not in ON_OFF_DOMAINS
+                    or (
+                        (entity := registry.async_get(entity_id)) is not None
+                        and entity.disabled
+                    )
+                ):
+                    self._input_issues[device_id] = "unavailable"
+                else:
+                    entity_ids.add(entity_id)
+            self._on_off_inputs[device_id] = entity_ids
+            inputs.update(entity_ids)
+
         self._watched_entity_ids = inputs | {
             entity_id
             for ref in self._source_refs
@@ -151,10 +191,22 @@ class GroupActiveDevicesSensor(SensorEntity):
             )
 
     @callback
+    def _async_device_removed(
+        self, event: Event[dr.EventDeviceRegistryUpdatedData]
+    ) -> None:
+        """Drop a removed member's detection inputs and publish the remaining counts."""
+        if (
+            event.data["action"] == "remove"
+            and event.data["device_id"] in self._member_ids
+        ):
+            self._async_subscribe()
+            self._async_state_changed()
+
+    @callback
     def _async_registry_changed(
         self, event: Event[er.EventEntityRegistryUpdatedData]
     ) -> None:
-        """Rebind when the registry changes a source or a member control."""
+        """Rebind when the registry changes a source or a detection input."""
         data = event.data
         entity_id = data["entity_id"]
         old_entity_id = data.get("old_entity_id")
@@ -186,7 +238,7 @@ class GroupActiveDevicesSensor(SensorEntity):
     def _async_state_changed(
         self, _event: Event[EventStateChangedData] | None = None
     ) -> None:
-        """Publish changes to the count or to the members with unknown states."""
+        """Publish changes to the total, member counts, or detection issues."""
         previous = self._attr_native_value, self.extra_state_attributes
         self._async_refresh()
         if previous != (self._attr_native_value, self.extra_state_attributes):
@@ -194,9 +246,9 @@ class GroupActiveDevicesSensor(SensorEntity):
 
     @callback
     def _async_refresh(self) -> None:
-        """Count confirmed-on members and identify unresolved switch or power states."""
+        """Collect positive member counts and flag unavailable detection inputs."""
         states = self.hass.states
-        count = 0
+        counts: dict[str, int] = {}
         issues = self._input_issues.copy()
         for device_id, controls in self._controls.items():
             values = {
@@ -204,9 +256,17 @@ class GroupActiveDevicesSensor(SensorEntity):
                 for entity_id in controls
             }
             if STATE_ON in values:
-                count += 1
+                counts[device_id] = 1
             elif values != {STATE_OFF}:
                 issues[device_id] = "unavailable"
+
+        for device_id, entity_ids in self._on_off_inputs.items():
+            for entity_id in entity_ids:
+                state = states.get(entity_id)
+                if state is None or state.state not in (STATE_ON, STATE_OFF):
+                    issues[device_id] = "unavailable"
+                elif state.state == STATE_ON:
+                    counts[device_id] = counts.get(device_id, 0) + 1
 
         for device_id, (entity_id, watts) in self._power_inputs.items():
             state = states.get(entity_id)
@@ -221,6 +281,9 @@ class GroupActiveDevicesSensor(SensorEntity):
                 state.attributes[ATTR_UNIT_OF_MEASUREMENT] != UnitOfPower.WATT
                 and isclose(reading.value, watts, rel_tol=1e-15)
             ):
-                count += 1
-        self._attr_native_value = count
-        self._attr_extra_state_attributes = {ATTR_DEVICE_DETECTION_ISSUES: issues}
+                counts[device_id] = 1
+        self._attr_native_value = sum(counts.values())
+        self._attr_extra_state_attributes = {
+            ATTR_ACTIVE_DEVICE_COUNTS: counts,
+            ATTR_DEVICE_DETECTION_ISSUES: issues,
+        }
