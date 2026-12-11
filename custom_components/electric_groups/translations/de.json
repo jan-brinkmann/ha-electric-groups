@@ -45,7 +45,7 @@
           "data_description": {
             "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
-            "import_history": "Verrechnet die bereits aufgezeichneten Energiestatistiken der ausgewählten Mitglieder."
+            "import_history": "Berechnet die Historie der Gruppenenergie und Abweichung aus den aufgezeichneten Energiestatistiken der gewählten Quellen."
           }
         },
         "reconfigure": {
@@ -75,14 +75,14 @@
         },
         "confirm_rebuild": {
           "title": "Energiehistorie von {group} neu aufbauen",
-          "description": "Der bisherige Energieverlauf und die Kurz- und Langzeitstatistiken des Gruppen-Energiesensors werden dauerhaft gelöscht. Home Assistant berechnet die Historie aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
+          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung werden dauerhaft gelöscht. Home Assistant berechnet die Verläufe aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
           "data": {
             "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Bestätige, dass die bestehende Energiehistorie gelöscht werden darf.",
+        "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie und Abweichung.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
@@ -125,7 +125,7 @@
           },
           "data_description": {
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
-            "import_history": "Verrechnet die bereits aufgezeichneten Energiestatistiken der ausgewählten Mitglieder."
+            "import_history": "Berechnet die Historie der Gruppenenergie und Abweichung aus den aufgezeichneten Energiestatistiken der gewählten Quellen."
           }
         },
         "reconfigure": {
@@ -154,14 +154,14 @@
         },
         "confirm_rebuild": {
           "title": "Energiehistorie von {group} neu aufbauen",
-          "description": "Der bisherige Energieverlauf und die Kurz- und Langzeitstatistiken des Gruppen-Energiesensors werden dauerhaft gelöscht. Home Assistant berechnet die Historie aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
+          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung werden dauerhaft gelöscht. Home Assistant berechnet die Verläufe aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
           "data": {
             "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Bestätige, dass die bestehende Energiehistorie gelöscht werden darf.",
+        "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie und Abweichung.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",

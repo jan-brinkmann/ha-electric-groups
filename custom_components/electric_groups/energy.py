@@ -1,10 +1,24 @@
 """Accumulate signed meter changes and persist their last usable readings."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from math import fsum
+from math import fsum, isfinite
 from typing import NotRequired, TypedDict
 
 from .sources import Reading, SourceWeights
+
+
+def energy_deviation(
+    total: float | None, weighted_readings: Iterable[float]
+) -> float | None:
+    """Compare group energy to a complete set of signed meter readings in kWh."""
+    if total is None:
+        return None
+    try:
+        deviation = total - fsum(weighted_readings)
+    except OverflowError:
+        return None
+    return deviation if isfinite(deviation) else None
 
 
 class MeterCheckpoint(TypedDict):

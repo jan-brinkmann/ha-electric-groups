@@ -1,4 +1,4 @@
-"""Import and rebuild Recorder history from signed cumulative member statistics."""
+"""Import and rebuild group energy and deviation from Recorder meter statistics."""
 
 import asyncio
 from collections.abc import Callable
@@ -8,6 +8,7 @@ from functools import partial
 from math import fsum, isclose, isfinite
 from typing import Literal
 
+from homeassistant.components.recorder import is_entity_recorded
 from homeassistant.components.recorder.core import Recorder
 from homeassistant.components.recorder.db_schema import (
     StateAttributes,
@@ -39,6 +40,7 @@ from homeassistant.components.sensor import (
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_UNIT_OF_MEASUREMENT,
+    STATE_UNAVAILABLE,
     UnitOfEnergy,
 )
 from homeassistant.exceptions import HomeAssistantError
@@ -48,7 +50,7 @@ from homeassistant.util.unit_conversion import EnergyConverter
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
-from .energy import EnergyState, MeterCheckpoint
+from .energy import EnergyState, MeterCheckpoint, energy_deviation
 from .sources import Reading, SourceWeights
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -59,17 +61,25 @@ _SAMPLE_OFFSET = 0.000002
 
 
 @dataclass
-class History:
-    """Calculated statistics, retained state samples, and live meter checkpoints."""
+class HistorySeries:
+    """Statistics and retained state samples for one group entity."""
 
     hourly: list[StatisticData] = field(default_factory=list)
     short_term: list[StatisticData] = field(default_factory=list)
+    samples: list[tuple[float, float | None]] = field(default_factory=list)
+
+
+@dataclass
+class History:
+    """The reconstructed energy and deviation series and their live checkpoint."""
+
+    energy: HistorySeries = field(default_factory=HistorySeries)
+    deviation: HistorySeries = field(default_factory=HistorySeries)
     state: EnergyState = field(
         default_factory=lambda: EnergyState(
             total=0.0, meters={}, history_imported=False
         )
     )
-    samples: list[tuple[float, float]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -87,15 +97,26 @@ def combine_statistics(
     *,
     state_since: float | None = None,
 ) -> History:
-    """Combine sums at interval ends and optionally sample retained state history."""
+    """Combine sums and compare contemporaneous meter readings at interval ends.
+
+    Energy carries forward the last known consumption sum. Deviation requires a
+    valid reading for every configured source in the interval being compared.
+    """
     result = History()
     events: dict[float, dict[str, RecordedReading]] = {}
     latest: dict[str, RecordedReading] = {}
-    for rows, duration, output in (
-        (hourly, _HOUR, result.hourly),
-        (short_term, _FIVE_MINUTES, result.short_term),
+    deviation_samples = result.deviation.samples
+    next_sample_end = None
+    for rows, duration, energy_rows, deviation_rows in (
+        (hourly, _HOUR, result.energy.hourly, result.deviation.hourly),
+        (
+            short_term,
+            _FIVE_MINUTES,
+            result.energy.short_term,
+            result.deviation.short_term,
+        ),
     ):
-        ends: set[float] = set()
+        interval_readings: dict[float, dict[str, RecordedReading]] = {}
         for ref, records in rows.items():
             for row in records:
                 value, total = row.get("state"), row.get("sum")
@@ -107,13 +128,14 @@ def combine_statistics(
                 ):
                     continue
                 end = row["start"] + duration
-                events.setdefault(end, {})[ref] = RecordedReading(
+                interval_readings.setdefault(end, {})[ref] = RecordedReading(
                     Reading(value, row.get("last_reset")), total
                 )
-                ends.add(end)
 
-        # Hourly rows enter the timeline only when their hour ends. Five-minute
-        # rows win when both readings for a meter end at the same time.
+        # Energy uses the five-minute reading in place of its hourly counterpart.
+        # Keep each interval's readings separately for the deviation comparison.
+        for end, readings in interval_readings.items():
+            events[end] = events[end] | readings if end in events else readings
         latest.clear()
         for end, updates in sorted(events.items()):
             latest.update(updates)
@@ -123,22 +145,53 @@ def combine_statistics(
                 and state_since is not None
                 and sample_time >= state_since
             )
-            emit_statistic = end in ends
+            emit_statistic = end in interval_readings
             if not (emit_statistic or sample):
                 continue
             total = fsum(weights[ref] * row.total for ref, row in latest.items())
-            if emit_statistic:
-                output.append(
-                    StatisticData(
-                        start=dt_util.utc_from_timestamp(end - duration),
-                        state=total,
-                        sum=total,
-                    )
+            compared_readings = interval_readings.get(end, updates)
+            deviation = (
+                energy_deviation(
+                    total,
+                    (
+                        weights[ref] * row.reading.value
+                        for ref, row in compared_readings.items()
+                    ),
                 )
+                if compared_readings.keys() == weights.keys()
+                else None
+            )
+            if emit_statistic:
+                start = dt_util.utc_from_timestamp(end - duration)
+                energy_rows.append(StatisticData(start=start, state=total, sum=total))
+                if deviation is not None:
+                    # The recorded meter readings give one comparison per interval.
+                    deviation_rows.append(
+                        StatisticData(
+                            start=start, mean=deviation, min=deviation, max=deviation
+                        )
+                    )
             if sample:
                 # Keep the sample on the carry-forward side of Recorder's
                 # strict cutoff one microsecond before the next interval.
-                result.samples.append((sample_time, total))
+                result.energy.samples.append((sample_time, total))
+                if (
+                    next_sample_end is not None
+                    and end > next_sample_end
+                    and deviation_samples
+                    and deviation_samples[-1][1] is not None
+                ):
+                    deviation_samples.append((next_sample_end - _SAMPLE_OFFSET, None))
+                if deviation is not None:
+                    # Leave room for a gap marker before Recorder's cutoff.
+                    deviation_samples.append((sample_time - _SAMPLE_OFFSET, deviation))
+                elif deviation_samples and deviation_samples[-1][1] is not None:
+                    deviation_samples.append((sample_time, None))
+                next_sample_end = end + (_FIVE_MINUTES if emit_statistic else _HOUR)
+
+    if deviation_samples and deviation_samples[-1][1] is not None:
+        # End the deviation before Recorder looks up the next interval's start.
+        deviation_samples.append((deviation_samples[-1][0] + _SAMPLE_OFFSET, None))
 
     result.state = EnergyState(
         total=fsum(weights[ref] * row.total for ref, row in latest.items()),
@@ -177,7 +230,7 @@ def prepare_history(
     weights: SourceWeights,
     pending: EnergyState | None,
 ) -> History | None:
-    """Read compatible member rows, or confirm a previously committed import."""
+    """Read both series or confirm a previously committed import."""
     if (row := _last_target_row(recorder, entity_id)) is not None:
         if pending is not None and all(
             value is not None and isclose(value, pending["total"])
@@ -193,10 +246,8 @@ def _read_member_history(
     recorder: Recorder,
     source_ids: dict[str, str],
     weights: SourceWeights,
-    *,
-    state_since: float | None = None,
 ) -> History:
-    """Combine member statistics in kWh through Recorder's latest completed run."""
+    """Build both series through Recorder's latest completed statistics run."""
     refs_by_id = {entity_id: ref for ref, entity_id in source_ids.items()}
     if not refs_by_id:
         return History()
@@ -233,7 +284,10 @@ def _read_member_history(
             {"state", "sum", "last_reset"},
         )
         series.append({refs_by_id[key]: values for key, values in rows.items()})
-    return combine_statistics(series[0], series[1], weights, state_since=state_since)
+    retention_start = dt_util.utcnow() - timedelta(days=recorder.keep_days)
+    return combine_statistics(
+        series[0], series[1], weights, state_since=retention_start.timestamp()
+    )
 
 
 def rebuild_history(
@@ -241,13 +295,18 @@ def rebuild_history(
     entity_id: str,
     source_ids: dict[str, str],
     weights: SourceWeights,
+    *,
+    deviation_entity_id: str | None = None,
 ) -> EnergyState:
-    """Replace the target's history and return the checkpoint for live readings."""
-    retention_start = dt_util.utcnow() - timedelta(days=recorder.keep_days)
-    history = _read_member_history(
-        recorder, source_ids, weights, state_since=retention_start.timestamp()
+    """Replace both group histories and return the checkpoint for live readings."""
+    history = _read_member_history(recorder, source_ids, weights)
+    write_history(
+        recorder,
+        entity_id,
+        history,
+        replace=True,
+        deviation_entity_id=deviation_entity_id,
     )
-    write_history(recorder, entity_id, history, replace=True)
     return history.state
 
 
@@ -264,10 +323,28 @@ def energy_statistics_metadata(entity_id: str) -> StatisticMetaData:
     )
 
 
+def deviation_statistics_metadata(entity_id: str) -> StatisticMetaData:
+    """Describe the signed kWh comparison as a measurement in Recorder."""
+    return StatisticMetaData(
+        statistic_id=entity_id,
+        source="recorder",
+        name=None,
+        unit_of_measurement=_UNIT,
+        unit_class="energy",
+        has_sum=False,
+        mean_type=StatisticMeanType.ARITHMETIC,
+    )
+
+
 def write_history(
-    recorder: Recorder, entity_id: str, history: History, *, replace: bool = False
+    recorder: Recorder,
+    entity_id: str,
+    history: History,
+    *,
+    replace: bool = False,
+    deviation_entity_id: str | None = None,
 ) -> None:
-    """Commit statistics and, for a rebuild, replace the target's recorded states."""
+    """Commit eligible series together, preserving existing deviation on import."""
     has_readings = bool(history.state["meters"])
     if not replace and not has_readings:
         return
@@ -276,50 +353,135 @@ def write_history(
             f"{entity_id} acquired Recorder statistics during import"
         )
 
-    latest_id = None
+    targets = [
+        (energy_statistics_metadata(entity_id), SensorStateClass.TOTAL, history.energy)
+    ]
+    if deviation_entity_id is not None:
+        record_deviation = is_entity_recorded(recorder.hass, deviation_entity_id)
+        if replace or record_deviation:
+            targets.append(
+                (
+                    deviation_statistics_metadata(deviation_entity_id),
+                    SensorStateClass.MEASUREMENT,
+                    history.deviation if record_deviation else HistorySeries(),
+                )
+            )
+
+    updated_states: set[str] = set()
+    latest_statistics: dict[int, int | None] = {}
     with recorder.get_session() as session, session.begin():
         manager = recorder.statistics_meta_manager
-        existing = manager.get_many(session, statistic_ids={entity_id})
-        metadata_id = existing[entity_id][0] if entity_id in existing else None
-        if replace:
-            _replace_recorded_states(recorder, session, entity_id, history.samples)
-            if metadata_id is not None:
+        existing = manager.get_many(
+            session, statistic_ids={meta["statistic_id"] for meta, _, _ in targets}
+        )
+        last_run = _last_compiled_interval(session) if has_readings else None
+        for metadata, state_class, series in targets:
+            target_id = metadata["statistic_id"]
+            metadata_id = existing[target_id][0] if target_id in existing else None
+            if (
+                not replace
+                and state_class == SensorStateClass.MEASUREMENT
+                and _has_deviation_history(
+                    recorder, session, target_id, metadata_id, series
+                )
+            ):
+                continue
+            if replace or (
+                state_class == SensorStateClass.MEASUREMENT and series.samples
+            ):
+                _write_recorded_states(
+                    recorder, session, target_id, state_class, series.samples, replace
+                )
+                updated_states.add(target_id)
+
+            if replace and metadata_id is not None:
                 for table in (Statistics, StatisticsShortTerm):
                     session.execute(
                         delete(table).where(table.metadata_id == metadata_id)
                     )
-        if has_readings:
-            _, metadata_id = manager.update_or_add(
-                session, energy_statistics_metadata(entity_id), existing
-            )
-            latest_id = _insert_statistics(session, metadata_id, history)
+                latest_statistics[metadata_id] = None
+
+            short_term = series.short_term
+            # Anchor live energy statistics at the last compiled interval.
+            if (
+                state_class == SensorStateClass.TOTAL
+                and last_run is not None
+                and (not short_term or short_term[-1]["start"] < last_run)
+            ):
+                total = history.state["total"]
+                short_term = [
+                    *short_term,
+                    StatisticData(start=last_run, state=total, sum=total),
+                ]
+            if series.hourly or short_term:
+                _, metadata_id = manager.update_or_add(session, metadata, existing)
+                latest_statistics[metadata_id] = _insert_statistics(
+                    session, metadata_id, series.hourly, short_term
+                )
 
     if replace:
-        recorder.states_manager.evict_purged_entity_ids({entity_id})
-    if metadata_id is not None:
+        recorder.states_manager.evict_purged_entity_ids(updated_states)
+    if latest_statistics:
         cache = get_short_term_statistics_run_cache(recorder.hass)
-        if latest_id is None:
-            cache.remove_metadata_ids({metadata_id})
-        else:
-            cache.set_latest_id_for_metadata_id(metadata_id, latest_id)
-    if replace:
+        for metadata_id, latest_id in latest_statistics.items():
+            if latest_id is None:
+                cache.remove_metadata_ids({metadata_id})
+            else:
+                cache.set_latest_id_for_metadata_id(metadata_id, latest_id)
+    if updated_states:
         with recorder.get_session() as session:
             recorder.states_manager.load_from_db(session)
 
 
+def _has_deviation_history(
+    recorder: Recorder,
+    session: Session,
+    entity_id: str,
+    statistics_metadata_id: int | None,
+    series: HistorySeries,
+) -> bool:
+    """Find existing statistics or states dated through the end of the backfill."""
+    if statistics_metadata_id is not None and any(
+        session.scalar(
+            select(table.id).where(table.metadata_id == statistics_metadata_id).limit(1)
+        )
+        is not None
+        for table in (StatisticsShortTerm, Statistics)
+    ):
+        return True
+    if (
+        not series.samples
+        or (
+            states_metadata_id := recorder.states_meta_manager.get(
+                entity_id, session, True
+            )
+        )
+        is None
+    ):
+        return False
+    return (
+        session.scalar(
+            select(States.state_id)
+            .where(
+                States.metadata_id == states_metadata_id,
+                States.last_updated_ts <= series.samples[-1][0],
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def _insert_statistics(
-    session: Session, metadata_id: int, history: History
+    session: Session,
+    metadata_id: int,
+    hourly: list[StatisticData],
+    short_term: list[StatisticData],
 ) -> int | None:
     """Insert completed statistics and return the most recent short-term row ID."""
-    last_run = _last_compiled_interval(session)
-    if last_run is None:
+    session.add_all(Statistics.from_stats(metadata_id, row) for row in hourly)
+    if not short_term:
         return None
-    short_term = history.short_term.copy()
-    total = history.state["total"]
-    if not short_term or short_term[-1]["start"] < last_run:
-        short_term.append(StatisticData(start=last_run, state=total, sum=total))
-
-    session.add_all(Statistics.from_stats(metadata_id, row) for row in history.hourly)
     recent_rows = [
         StatisticsShortTerm.from_stats(metadata_id, row) for row in short_term
     ]
@@ -328,15 +490,17 @@ def _insert_statistics(
     return recent_rows[-1].id
 
 
-def _replace_recorded_states(
+def _write_recorded_states(
     recorder: Recorder,
     session: Session,
     entity_id: str,
-    samples: list[tuple[float, float]],
+    state_class: SensorStateClass,
+    samples: list[tuple[float, float | None]],
+    replace: bool,
 ) -> None:
-    """Replace the entity's state rows with synthetic cumulative kWh readings."""
+    """Write synthetic kWh states and clear old rows when rebuilding."""
     metadata_id = recorder.states_meta_manager.get(entity_id, session, True)
-    if metadata_id is not None:
+    if replace and metadata_id is not None:
         # Clear old-state references before deleting rows on databases with
         # immediate foreign key checks.
         session.execute(
@@ -353,13 +517,10 @@ def _replace_recorded_states(
         session.flush()
         metadata_id = metadata.metadata_id
 
-    encoded = json_bytes(
-        {
-            ATTR_DEVICE_CLASS: SensorDeviceClass.ENERGY,
-            ATTR_STATE_CLASS: SensorStateClass.TOTAL,
-            ATTR_UNIT_OF_MEASUREMENT: _UNIT,
-        }
-    )
+    attributes = {ATTR_STATE_CLASS: state_class, ATTR_UNIT_OF_MEASUREMENT: _UNIT}
+    if state_class == SensorStateClass.TOTAL:
+        attributes[ATTR_DEVICE_CLASS] = SensorDeviceClass.ENERGY
+    encoded = json_bytes(attributes)
     attrs = encoded.decode()
     attrs_hash = StateAttributes.hash_shared_attrs_bytes(encoded)
     attributes_id = recorder.state_attributes_manager.get(attrs, attrs_hash, session)
@@ -374,7 +535,7 @@ def _replace_recorded_states(
             metadata_id=metadata_id,
             attributes_id=attributes_id,
             last_updated_ts=timestamp,
-            state=str(value),
+            state=STATE_UNAVAILABLE if value is None else str(value),
         )
         for timestamp, value in samples
     )
