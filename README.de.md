@@ -83,6 +83,14 @@ Die Vorgaben stehen in `custom_components/electric_groups/name_prefixes.txt`. Ho
 
 Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und in der Mitgliederübersicht. Er zeigt die Gruppenenergie abzüglich der aktuellen Zählerstände in kWh. Bei einer Summengruppe werden die Zählerstände addiert. Bei einer Differenzgruppe werden die Mitglieder vom Basiswert abgezogen. Die Berechnung verwendet ungerundete Werte. Fehlt der Gruppenwert oder ein benötigter Zählerstand, ist die Abweichung nicht verfügbar.
 
+### Gruppenschalter
+
+Der **Gruppenschalter** ist bei neuen und bestehenden Summengruppen standardmäßig deaktiviert. Du findest ihn unter **Einstellungen → Geräte & Dienste → Entitäten** mit dem Filter **Deaktiviert**. Schalte in seinen Entitätseinstellungen **Aktiviert** ein, damit der Gruppenschalter auf der Geräteseite erscheint.
+
+Auf der Geräteseite einer Summengruppe schaltet der **Gruppenschalter** die aktivierten Relais und Lichter der Mitgliedsgeräte gemeinsam ein oder aus. Das gilt auch für Mitgliedsgeräte, die du über einen ihrer Energie- oder Leistungssensoren ausgewählt hast. In einer reinen Messgruppe bleibt der Gruppenschalter nicht verfügbar, bis ein Mitglied eine passende Schaltentität bereitstellt.
+
+Standardmäßig zeigt der Gruppenschalter **Ein**, sobald mindestens eine seiner Schaltentitäten an ist. Aktiviere beim Erstellen oder Bearbeiten der Summengruppe **Alle Schaltentitäten müssen an sein**, damit der Gruppenschalter erst dann **Ein** anzeigt, wenn alle an sind.
+
 ### Eingeschaltete Geräte
 
 Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Standardmäßig zählt jedes Mitglied einmal, wenn mindestens eines seiner eigenen Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählen nur die abzuziehenden Mitglieder.

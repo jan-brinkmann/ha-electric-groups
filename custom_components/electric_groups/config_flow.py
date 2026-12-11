@@ -47,6 +47,7 @@ from .const import (
     CONF_ON_OFF_ENTITIES,
     CONF_POWER_THRESHOLDS,
     CONF_REBUILD_HISTORY,
+    CONF_REQUIRE_ALL_ON,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
     CONF_SOURCES,
     DOMAIN,
@@ -145,7 +146,7 @@ class ElectricGroupsOptionsFlow(OptionsFlow):
 
 
 class GroupFlow(ConfigSubentryFlow):
-    """Select members, meter sources, and optional per-device detection inputs."""
+    """Configure members, meter sources, switching, and on/off detection."""
 
     group_type: ClassVar[str]
     _detection_draft: dict[str, Any]
@@ -156,13 +157,13 @@ class GroupFlow(ConfigSubentryFlow):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Create a group that requires all sources and can import history once."""
+        """Create a group with its initial settings and optional history import."""
         return self._async_form("user", user_input)
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Edit a group's selections, detection inputs, or recorded energy history."""
+        """Edit group selections, switch settings, detection, or energy history."""
         return self._async_form(
             "reconfigure", user_input, self._get_reconfigure_subentry()
         )
@@ -274,6 +275,10 @@ class GroupFlow(ConfigSubentryFlow):
         if user_input is not None:
             data = self._async_normalize_selection(user_input)
             data[CONF_NAME] = user_input[CONF_NAME].strip()
+            if self.group_type == GROUP_SUM:
+                data[CONF_REQUIRE_ALL_ON] = user_input.get(
+                    CONF_REQUIRE_ALL_ON, previous.get(CONF_REQUIRE_ALL_ON, False)
+                )
             data[CONF_IMPORT_HISTORY] = (
                 user_input.get(CONF_IMPORT_HISTORY, False)
                 if subentry is None
@@ -336,7 +341,7 @@ class GroupFlow(ConfigSubentryFlow):
 
     @callback
     def _async_schema(self, existing: Mapping[str, Any], creating: bool) -> prob.Schema:
-        """Render member pickers and the history and detection options."""
+        """Render the member, switch, history, and detection options."""
         registry = er.async_get(self.hass)
         suggested = dict(existing)
         for key in ENTITY_FIELDS:
@@ -370,6 +375,13 @@ class GroupFlow(ConfigSubentryFlow):
                     "multiple": True,
                 }
             )
+        if self.group_type == GROUP_SUM:
+            schema[
+                prob.Optional(
+                    CONF_REQUIRE_ALL_ON,
+                    default=existing.get(CONF_REQUIRE_ALL_ON, False),
+                )
+            ] = BooleanSelector()
         history_field = CONF_IMPORT_HISTORY if creating else CONF_REBUILD_HISTORY
         schema[prob.Optional(history_field, default=False)] = BooleanSelector()
         schema[prob.Optional(CONF_CONFIGURE_DEVICE_DETECTION, default=False)] = (

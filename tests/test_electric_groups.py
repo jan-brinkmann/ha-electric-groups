@@ -9,6 +9,8 @@ from unittest.mock import patch
 import pytest
 from attr import evolve
 from freezegun.api import FrozenDateTimeFactory
+from homeassistant.components.demo.light import DemoLight
+from homeassistant.components.demo.switch import DemoSwitch
 from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.components.recorder import Recorder
 from homeassistant.components.recorder.db_schema import Statistics, StatisticsShortTerm
@@ -22,27 +24,34 @@ from homeassistant.components.recorder.statistics import statistics_during_perio
 from homeassistant.components.repairs import DOMAIN as REPAIRS_DOMAIN
 from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
+from homeassistant.components.switch_as_x.const import CONF_TARGET_DOMAIN
+from homeassistant.components.switch_as_x.const import DOMAIN as SWITCH_AS_X_DOMAIN
 from homeassistant.config_entries import (
     RELOAD_AFTER_UPDATE_DELAY,
     ConfigEntry,
+    ConfigEntryState,
     ConfigSubentry,
 )
 from homeassistant.config_entries import STORAGE_KEY as CONFIG_ENTRIES_STORAGE_KEY
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
+    ATTR_ENTITY_ID,
     ATTR_UNIT_OF_MEASUREMENT,
     COMPRESSED_STATE_LAST_UPDATED,
     COMPRESSED_STATE_STATE,
+    CONF_ENTITY_ID,
     CONF_NAME,
     EVENT_STATE_CHANGED,
     STATE_OFF,
     STATE_ON,
     STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     EntityCategory,
+    Platform,
     UnitOfEnergy,
     UnitOfPower,
 )
-from homeassistant.core import CoreState, HomeAssistant, split_entity_id
+from homeassistant.core import Context, CoreState, HomeAssistant, split_entity_id
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
@@ -62,7 +71,9 @@ from pytest_homeassistant.common import (
     MockUser,
     async_capture_events,
     async_fire_time_changed,
+    async_mock_service,
     flush_store,
+    setup_test_component_platform,
 )
 from pytest_homeassistant.components.diagnostics import (
     get_diagnostics_for_config_entry,
@@ -100,6 +111,7 @@ from custom_components.electric_groups.const import (
     CONF_POWER_ENTITIES,
     CONF_POWER_THRESHOLDS,
     CONF_REBUILD_HISTORY,
+    CONF_REQUIRE_ALL_ON,
     CONF_SOURCES,
     DOMAIN,
     GROUP_DIFFERENCE,
@@ -268,8 +280,8 @@ def assert_active_counts(
     assert state.attributes[ATTR_ACTIVE_DEVICE_COUNTS] == expected
 
 
-async def enable_deviation(hass: HomeAssistant, entity_id: str) -> None:
-    """Enable a deviation entity in the registry and run Home Assistant's reload."""
+async def enable_entity(hass: HomeAssistant, entity_id: str) -> None:
+    """Enable an entity in the registry and run Home Assistant's scheduled reload."""
     er.async_get(hass).async_update_entity(entity_id, disabled_by=None)
     async_fire_time_changed(
         hass, dt_util.utcnow() + timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1)
@@ -351,7 +363,7 @@ async def test_sum_group_device_and_entity_selection(
     )
     assert_value(hass, energy.entity_id, 0)
     assert_value(hass, group_power.entity_id, 225)
-    await enable_deviation(hass, deviation.entity_id)
+    await enable_entity(hass, deviation.entity_id)
     assert_value(hass, deviation.entity_id, -15.0008)
     deviation_state = hass.states.get(deviation.entity_id)
     assert deviation_state is not None
@@ -387,6 +399,364 @@ async def test_sum_group_device_and_entity_selection(
     assert not registry.async_get(deviation.entity_id)
     assert not registry.async_get(switch.entity_id)
     assert not devices.async_get(energy.device_id)
+
+
+@pytest.mark.parametrize("require_all_on", [False, True])
+async def test_sum_group_switch_toggles_relays_and_lights(
+    recorder_mock: Recorder, hass: HomeAssistant, require_all_on: bool
+) -> None:
+    """Toggle a mixed group through Home Assistant and preserve the action context."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    relay_entity = DemoSwitch("relay", "Relay", True, False)
+    config_entity = DemoSwitch("settings", "Settings", False, False)
+    light_entity = DemoLight("light", "Lamp", False)
+    setup_test_component_platform(
+        hass, "switch", [relay_entity, config_entity], from_config_entry=True
+    )
+    setup_test_component_platform(hass, "light", [light_entity], from_config_entry=True)
+    assert await async_setup_component(hass, "test", {})
+    control_entry = MockConfigEntry(state=ConfigEntryState.LOADED)
+    control_entry.add_to_hass(hass)
+    await hass.config_entries.async_forward_entry_setups(
+        control_entry, [Platform.SWITCH, Platform.LIGHT]
+    )
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    relay, config_switch, light = (
+        relay_entity.entity_id,
+        config_entity.entity_id,
+        light_entity.entity_id,
+    )
+    light_device_id = registry.entities[light].device_id
+    assert light_device_id is not None
+    registry.async_update_entity(
+        config_switch, device_id=light_device_id, entity_category=EntityCategory.CONFIG
+    )
+    power = registry.async_get_or_create(
+        "sensor", "demo", "relay_power", device_id=registry.entities[relay].device_id
+    ).entity_id
+    set_power(hass, power, 42)
+    entry = await create_integration(hass)
+    selections = {
+        CONF_NAME: "Room",
+        CONF_DEVICES: [light_device_id],
+        CONF_POWER_ENTITIES: [power],
+    }
+    if require_all_on:
+        selections[CONF_REQUIRE_ALL_ON] = True
+    result = await submit_group(hass, entry, GROUP_SUM, selections)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+
+    switch_id = "switch.room_group_switch"
+    switch = registry.entities[switch_id]
+    assert switch.device_id == registry.entities["sensor.room_power"].device_id
+    assert switch.entity_category is None
+    assert switch.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    assert switch.hidden_by is None
+    assert hass.states.get(switch_id) is None
+
+    await enable_entity(hass, switch_id)
+    assert hass.states.is_state(relay, STATE_ON)
+    assert hass.states.is_state(light, STATE_OFF)
+    state = hass.states.get(switch_id)
+    assert state is not None
+    assert state.state == (STATE_OFF if require_all_on else STATE_ON)
+    assert state.attributes[ATTR_ENTITY_ID] == sorted([relay, light])
+
+    first_state = STATE_ON if require_all_on else STATE_OFF
+    second_state = STATE_OFF if require_all_on else STATE_ON
+    for expected in (first_state, second_state):
+        context = Context()
+        changed = {
+            entity_id
+            for entity_id in (relay, light, switch_id)
+            if not hass.states.is_state(entity_id, expected)
+        }
+        await hass.services.async_call(
+            "switch",
+            "toggle",
+            {ATTR_ENTITY_ID: switch_id},
+            blocking=True,
+            context=context,
+        )
+        for entity_id in (relay, light, switch_id):
+            state = hass.states.get(entity_id)
+            assert state is not None and state.state == expected
+            if entity_id in changed:
+                assert state.context.id == context.id
+        assert hass.states.is_state(config_switch, STATE_OFF)
+        assert hass.states.is_state("switch.room_require_all_entities", STATE_ON)
+        assert_value(hass, "sensor.room_power", 42)
+
+
+async def test_sum_group_switch_refreshes_controls_and_mode(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Follow registry edits and apply the saved all-on mode after reconfiguration."""
+    entry = await create_integration(hass)
+    meter = "sensor.branch_power"
+    plug = register_meter_device(hass, "Branch meter", "branch_power")
+    set_power(hass, meter, 32)
+    selections = {CONF_NAME: "Branch", CONF_POWER_ENTITIES: [meter]}
+    result = await submit_group(hass, entry, GROUP_SUM, selections)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    switch_id = "switch.branch_group_switch"
+    registry = er.async_get(hass)
+    await enable_entity(hass, switch_id)
+    assert_unavailable(hass, switch_id)
+
+    relay = register_control(hass, plug, "switch.branch_relay")
+    light = register_control(hass, plug, "light.branch_lamp")
+    hass.states.async_set(relay, STATE_ON)
+    hass.states.async_set(light, STATE_OFF)
+    await hass.async_block_till_done()
+    assert hass.states.is_state(switch_id, STATE_ON)
+    registry.async_update_entity(switch_id, hidden_by=er.RegistryEntryHider.USER)
+
+    (group_id,) = entry.subentries
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, GROUP_SUM),
+        context={"source": "reconfigure", "subentry_id": group_id},
+    )
+    result = await manager.async_configure(
+        form["flow_id"], selections | {CONF_REQUIRE_ALL_ON: True}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+    assert entry.subentries[group_id].data[CONF_REQUIRE_ALL_ON] is True
+    assert registry.entities[switch_id].hidden_by is er.RegistryEntryHider.USER
+    assert hass.states.is_state(switch_id, STATE_OFF)
+
+    hass.states.async_set(light, STATE_UNKNOWN)
+    assert hass.states.is_state(switch_id, STATE_UNKNOWN)
+    hass.states.async_set(light, STATE_UNAVAILABLE)
+    assert hass.states.is_state(switch_id, STATE_UNKNOWN)
+    hass.states.async_set(relay, STATE_UNAVAILABLE)
+    assert_unavailable(hass, switch_id)
+
+    registry.async_update_entity(light, disabled_by=er.RegistryEntryDisabler.USER)
+    renamed = registry.async_update_entity(relay, new_entity_id="switch.renamed_relay")
+    hass.states.async_set(renamed.entity_id, STATE_ON)
+    await hass.async_block_till_done()
+    state = hass.states.get(switch_id)
+    assert state is not None and state.state == STATE_ON
+    assert state.attributes[ATTR_ENTITY_ID] == [renamed.entity_id]
+
+    replacement = register_meter_device(hass, "Replacement")
+    registry.async_update_entity(meter, device_id=replacement)
+    await hass.async_block_till_done()
+    assert_unavailable(hass, switch_id)
+    registry.async_update_entity(renamed.entity_id, device_id=replacement)
+    await hass.async_block_till_done()
+    assert hass.states.is_state(switch_id, STATE_ON)
+
+
+@pytest.mark.parametrize(
+    ("previous_visibility", "disable_new_entities"),
+    [(None, False), (None, True), (False, False), (True, False)],
+)
+async def test_existing_sum_group_switch_requires_opt_in(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    previous_visibility: bool | None,
+    disable_new_entities: bool,
+) -> None:
+    """Keep existing groups out of bulk actions regardless of their old default."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    lamp = register_meter_device(hass, "Desk lamp")
+    light = register_control(hass, lamp, "light.desk_lamp")
+    hass.states.async_set(light, STATE_ON)
+    turn_off = async_mock_service(hass, "light", "turn_off")
+    switch_id = "switch.desk_group_switch"
+    registry = er.async_get(hass)
+    data = {
+        CONF_NAME: "Desk",
+        CONF_DEVICES: [lamp],
+        CONF_SOURCES: {SensorDeviceClass.ENERGY: {}, SensorDeviceClass.POWER: {}},
+    }
+    if previous_visibility is not None:
+        data["group_switch_visible_default"] = previous_visibility
+    group = ConfigSubentry(
+        subentry_type=GROUP_SUM, title="Desk", unique_id=None, data=data
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        pref_disable_new_entities=disable_new_entities,
+        subentries_data=[group.as_dict()],
+    )
+    entry.add_to_hass(hass)
+    if previous_visibility is not None:
+        hidden_by = None if previous_visibility else er.RegistryEntryHider.INTEGRATION
+        old_switch = registry.async_get_or_create(
+            Platform.SWITCH,
+            DOMAIN,
+            f"{group.subentry_id}_group_switch",
+            config_entry=entry,
+            config_subentry_id=group.subentry_id,
+            suggested_object_id="desk_group_switch",
+            hidden_by=hidden_by,
+        )
+        assert old_switch.disabled_by is None
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.entities[switch_id].hidden_by is None
+    assert (
+        registry.entities[switch_id].disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    )
+    assert hass.states.get(switch_id) is None
+
+    await hass.services.async_call(
+        "switch", "turn_off", {ATTR_ENTITY_ID: "all"}, blocking=True
+    )
+    assert not turn_off
+
+    await enable_entity(hass, switch_id)
+    assert registry.entities[switch_id].hidden_by is None
+    assert hass.states.is_state(switch_id, STATE_ON)
+    await hass.services.async_call(
+        "switch", "turn_off", {ATTR_ENTITY_ID: switch_id}, blocking=True
+    )
+    (call,) = turn_off
+    assert call.data[ATTR_ENTITY_ID] == [light]
+
+
+@pytest.mark.parametrize(
+    ("disabled_by", "hidden_by", "expected_hidden_by"),
+    [
+        (None, er.RegistryEntryHider.INTEGRATION, None),
+        (er.RegistryEntryDisabler.INTEGRATION, er.RegistryEntryHider.INTEGRATION, None),
+        (None, er.RegistryEntryHider.USER, er.RegistryEntryHider.USER),
+    ],
+)
+async def test_existing_sum_group_switch_corrects_old_visibility_default(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    disabled_by: er.RegistryEntryDisabler | None,
+    hidden_by: er.RegistryEntryHider,
+    expected_hidden_by: er.RegistryEntryHider | None,
+) -> None:
+    """Remove the old hidden default and retain the saved setting for activation."""
+    entry = await create_integration(hass)
+    lamp = register_meter_device(hass, "Desk lamp")
+    light = register_control(hass, lamp, "light.desk_lamp")
+    hass.states.async_set(light, STATE_ON)
+    result = await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Desk", CONF_DEVICES: [lamp]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    switch_id = "switch.desk_group_switch"
+    registry = er.async_get(hass)
+    registry.async_update_entity(
+        switch_id, disabled_by=disabled_by, hidden_by=hidden_by
+    )
+    registry.async_update_entity_options(
+        switch_id, DOMAIN, {"group_switch_defaults_initialized": True}
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    switch = registry.entities[switch_id]
+    assert switch.hidden_by is expected_hidden_by
+    assert switch.disabled_by is disabled_by
+    if disabled_by is None:
+        assert hass.states.is_state(switch_id, STATE_ON)
+    else:
+        assert hass.states.get(switch_id) is None
+
+
+async def test_group_switch_rebinds_controls_on_device_restore(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Watch a directly selected switch-only device when its ID comes back."""
+    entry = await create_integration(hass)
+    source_entry = MockConfigEntry(domain="demo")
+    source_entry.add_to_hass(hass)
+    devices = dr.async_get(hass)
+    device = devices.async_get_or_create(
+        config_entry_id=source_entry.entry_id, identifiers={("demo", "Relay")}
+    )
+    relay = register_control(hass, device.id, "switch.restored_relay")
+    hass.states.async_set(relay, STATE_ON)
+    result = await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Desk", CONF_DEVICES: [device.id]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    switch_id = "switch.desk_group_switch"
+    await enable_entity(hass, switch_id)
+    assert hass.states.is_state(switch_id, STATE_ON)
+
+    devices.async_remove_device(device.id)
+    await hass.async_block_till_done()
+    assert_unavailable(hass, switch_id)
+
+    restored = devices.async_get_or_create(
+        config_entry_id=source_entry.entry_id, identifiers=device.identifiers
+    )
+    assert restored.id == device.id
+    relay = register_control(hass, restored.id, relay)
+    hass.states.async_set(relay, STATE_OFF)
+    await hass.async_block_till_done()
+    state = hass.states.get(switch_id)
+    assert state is not None and state.state == STATE_OFF
+    assert state.attributes[ATTR_ENTITY_ID] == [relay]
+
+
+async def test_group_switch_controls_wrapped_relay_once(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Use a native Switch as X light and fall back when the helper is disabled."""
+    assert await async_setup_component(hass, "homeassistant", {})
+    relay = DemoSwitch("relay", "Relay", False, False)
+    setup_test_component_platform(hass, "switch", [relay], from_config_entry=True)
+    assert await async_setup_component(hass, "test", {})
+    control_entry = MockConfigEntry(state=ConfigEntryState.LOADED)
+    control_entry.add_to_hass(hass)
+    await hass.config_entries.async_forward_entry_setups(
+        control_entry, [Platform.SWITCH]
+    )
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    device_id = registry.entities[relay.entity_id].device_id
+    assert device_id is not None
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Desk", CONF_DEVICES: [device_id]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    switch_id = "switch.desk_group_switch"
+    await enable_entity(hass, switch_id)
+
+    form = await hass.config_entries.flow.async_init(
+        SWITCH_AS_X_DOMAIN, context={"source": "user"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"],
+        {CONF_ENTITY_ID: relay.entity_id, CONF_TARGET_DOMAIN: Platform.LIGHT},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    light = registry.async_get_entity_id(
+        Platform.LIGHT, SWITCH_AS_X_DOMAIN, result["result"].entry_id
+    )
+    assert light is not None
+    state = hass.states.get(switch_id)
+    assert state is not None and state.attributes[ATTR_ENTITY_ID] == [light]
+
+    with patch.object(relay, "async_turn_on", wraps=relay.async_turn_on) as turn_on:
+        await hass.services.async_call(
+            "switch", "turn_on", {ATTR_ENTITY_ID: switch_id}, blocking=True
+        )
+        turn_on.assert_awaited_once()
+    assert hass.states.is_state(light, STATE_ON)
+    assert hass.states.is_state(switch_id, STATE_ON)
+
+    registry.async_update_entity(light, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    state = hass.states.get(switch_id)
+    assert state is not None and state.attributes[ATTR_ENTITY_ID] == [relay.entity_id]
 
 
 async def test_active_devices_counts_each_switchable_member_once(
@@ -1157,7 +1527,7 @@ async def test_group_members_page(
     assert all(source["issue"] is None for source in sensors)
 
     deviation_id = "sensor.remaining_deviation"
-    await enable_deviation(hass, deviation_id)
+    await enable_entity(hass, deviation_id)
     await ws.send_json_auto_id(command)
     assert (await ws.receive_json())["result"]["group_entities"] == {
         "energy": "sensor.remaining_energy",
@@ -1529,9 +1899,13 @@ async def test_existing_sum_group_gets_availability_switch(
     energy_id, power_id = "sensor.kitchen_energy", "sensor.kitchen_power"
     deviation_id = "sensor.kitchen_deviation"
     assert hass.states.get(switch_id) is None
-    await enable_deviation(hass, deviation_id)
+    await enable_entity(hass, deviation_id)
     state = hass.states.get(switch_id)
     assert state is not None and state.state == STATE_OFF
+    registry = er.async_get(hass)
+    assert registry.entities["switch.kitchen_group_switch"].hidden_by is None
+    assert registry.entities["switch.kitchen_group_switch"].disabled
+    assert hass.states.get("switch.kitchen_group_switch") is None
     assert_value(hass, deviation_id, -15)
     assert_value(hass, "sensor.kitchen_active_devices", 1)
 
@@ -2020,6 +2394,7 @@ async def test_difference_requires_members_with_usable_inputs(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     count = "sensor.remaining_active_devices"
     assert_value(hass, count, 1)
+    assert er.async_get(hass).async_get("switch.remaining_group_switch") is None
 
     (group_id,) = entry.subentries
     manager = hass.config_entries.subentries
@@ -2027,6 +2402,7 @@ async def test_difference_requires_members_with_usable_inputs(
         (entry.entry_id, GROUP_DIFFERENCE),
         context={"source": "reconfigure", "subentry_id": group_id},
     )
+    assert CONF_REQUIRE_ALL_ON not in form["data_schema"].schema
     result = await manager.async_configure(
         form["flow_id"], data | {CONF_POWER_ENTITIES: ["sensor.standalone_power"]}
     )
@@ -2115,7 +2491,7 @@ async def test_difference_outage_reload_and_reconfigure(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     deviation_id = "sensor.strip_deviation"
-    await enable_deviation(hass, deviation_id)
+    await enable_entity(hass, deviation_id)
     switch_id = "switch.strip_require_all_entities"
     await hass.services.async_call(
         "switch", "turn_off", {"entity_id": switch_id}, blocking=True
