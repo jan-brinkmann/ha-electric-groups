@@ -38,10 +38,12 @@
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
+            "require_all_on": "Require all controls to be on",
             "configure_device_detection": "Configure on/off detection",
             "import_history": "Import energy history"
           },
           "data_description": {
+            "require_all_on": "When enabled, the group switch shows on only when all its switches and lights are on. Otherwise, a single on entity is enough.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
             "import_history": "Combine the energy statistics already recorded for the selected members."
           }
@@ -54,10 +56,12 @@
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
+            "require_all_on": "Require all controls to be on",
             "rebuild_history": "Rebuild energy history",
             "configure_device_detection": "Configure on/off detection"
           },
           "data_description": {
+            "require_all_on": "When enabled, the group switch shows on only when all its switches and lights are on. Otherwise, a single on entity is enough.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step."
           }
         },
@@ -274,6 +278,9 @@
       }
     },
     "switch": {
+      "group_switch": {
+        "name": "Group switch"
+      },
       "require_all_measurement_sources": {
         "name": "Require all entities"
       }

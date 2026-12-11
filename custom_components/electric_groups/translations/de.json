@@ -38,10 +38,12 @@
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
+            "require_all_on": "Alle Schaltentitäten müssen an sein",
             "configure_device_detection": "Einschalterkennung konfigurieren",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
+            "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
             "import_history": "Verrechnet die bereits aufgezeichneten Energiestatistiken der ausgewählten Mitglieder."
           }
@@ -54,10 +56,12 @@
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
+            "require_all_on": "Alle Schaltentitäten müssen an sein",
             "rebuild_history": "Energiehistorie neu aufbauen",
             "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
+            "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle."
           }
         },
@@ -274,6 +278,9 @@
       }
     },
     "switch": {
+      "group_switch": {
+        "name": "Gruppenschalter"
+      },
       "require_all_measurement_sources": {
         "name": "Alle Entitäten erforderlich"
       }

@@ -83,6 +83,14 @@ The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Ho
 
 The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and in the members overview. It shows group energy minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
 
+### Group switch
+
+The **Group switch** is disabled by default for new and existing sum groups. Find it under **Settings → Devices & services → Entities** using the **Disabled** filter. Turn on **Enabled** in its entity settings to show the group switch on the device page.
+
+On a sum group's device page, the **Group switch** turns the member devices' enabled relays and lights on or off together. This includes member devices you selected through one of their energy or power sensors. The group switch remains unavailable in a meter-only group until a member provides a supported control entity.
+
+By default, the group switch shows **On** as soon as at least one of its control entities is on. When creating or editing a sum group, enable **Require all controls to be on** to make the group switch show **On** only when they are all on.
+
 ### Active devices
 
 The **Active devices** sensor appears on the group device page and in the members overview. By default, a member counts once when at least one of its own relays or lights is on. You can also add devices with a switch or light and no meter. A difference group counts its subtracting members only.
