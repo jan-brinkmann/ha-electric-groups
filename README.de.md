@@ -83,6 +83,8 @@ Die Vorgaben stehen in `custom_components/electric_groups/name_prefixes.txt`. Ho
 
 Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und in der Mitgliederübersicht. Er zeigt die Gruppenenergie abzüglich der aktuellen Zählerstände in kWh. Bei einer Summengruppe werden die Zählerstände addiert. Bei einer Differenzgruppe werden die Mitglieder vom Basiswert abgezogen. Die Berechnung verwendet ungerundete Werte. Fehlt der Gruppenwert oder ein benötigter Zählerstand, ist die Abweichung nicht verfügbar.
 
+Beim Übernehmen oder Neuaufbauen der Energiehistorie berechnet die Integration auch die historischen Abweichungen. Sie verwendet die Zählerstände aller gewählten Quellen zum selben Intervallende. Für Fünf-Minuten-Abweichungen benötigt sie Fünf-Minuten-Werte aller Quellen. Fehlende Vergleichswerte bleiben als Lücken erhalten. Die Berechnung erfolgt auch für einen noch deaktivierten Diagnosesensor, sofern der Recorder die Entität einschließt. Bereits vorhandene Abweichungsdaten lassen sich durch einen bestätigten Neuaufbau ersetzen.
+
 ### Gruppenschalter
 
 Der **Gruppenschalter** ist bei neuen und bestehenden Summengruppen standardmäßig deaktiviert. Du findest ihn unter **Einstellungen → Geräte & Dienste → Entitäten** mit dem Filter **Deaktiviert**. Schalte in seinen Entitätseinstellungen **Aktiviert** ein, damit der Gruppenschalter auf der Geräteseite erscheint.
@@ -112,7 +114,7 @@ Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, spe
 
 ### Energiehistorie neu aufbauen
 
-Aktiviere beim Bearbeiten einer Summen- oder Differenzgruppe **Energiehistorie neu aufbauen**. Das geht auch beim Hinzufügen oder Entfernen von Mitgliedern. Bestätige im anschließenden Dialog das Löschen der bisherigen Energiehistorie. Die Integration ersetzt den Verlauf und die Kurz- und Langzeitstatistiken des Gruppen-Energiesensors durch neu berechnete Werte aus den aufgezeichneten Energiestatistiken der gewählten Quellen. Daraus berechnet sie auch den Startwert für die laufende Verbrauchserfassung. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.
+Aktiviere beim Bearbeiten einer Summen- oder Differenzgruppe **Energiehistorie neu aufbauen**. Das geht auch beim Hinzufügen oder Entfernen von Mitgliedern. Bestätige im anschließenden Dialog das Löschen der bisherigen Verläufe. Die Integration ersetzt die Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung durch neu berechnete Werte aus den aufgezeichneten Energiestatistiken der gewählten Quellen. Daraus berechnet sie auch den Startwert für die laufende Verbrauchserfassung. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.
 
 ## Energie und Leistung
 

@@ -83,6 +83,8 @@ The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Ho
 
 The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and in the members overview. It shows group energy minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
 
+Importing or rebuilding energy history also calculates historical deviations from the selected sources' readings at the same interval end. Five-minute deviations require a five-minute reading from each source. Intervals with missing readings have gaps. Recorder stores the results even if the diagnostic sensor is still disabled, provided Recorder includes the entity. A confirmed rebuild can replace existing deviation history.
+
 ### Group switch
 
 The **Group switch** is disabled by default for new and existing sum groups. Find it under **Settings → Devices & services → Entities** using the **Disabled** filter. Turn on **Enabled** in its entity settings to show the group switch on the device page.
@@ -112,7 +114,7 @@ If a device you selected as a member gains compatible sensors, save the group ag
 
 ### Rebuild energy history
 
-When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing energy history. The integration replaces the group energy sensor's history and its short-term and long-term statistics with readings recalculated from the recorded energy statistics of the selected sources. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
+When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing histories. The integration replaces the histories and short-term and long-term statistics for group energy and deviation with values recalculated from the recorded energy statistics of the selected sources. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
 
 ## Energy and power
 

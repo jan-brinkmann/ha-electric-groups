@@ -4,7 +4,7 @@ import logging
 from asyncio import Task, gather, shield
 from collections.abc import Callable, Collection
 from functools import partial
-from math import fsum, isfinite
+from math import fsum
 from typing import Any
 
 from homeassistant.components.recorder import get_instance, is_entity_recorded
@@ -66,7 +66,13 @@ from .const import (
     ISSUE_PENDING_ENERGY_REPORTS,
     MEASUREMENTS,
 )
-from .energy import EnergyAccumulator, EnergyGap, EnergyPoint, EnergyState
+from .energy import (
+    EnergyAccumulator,
+    EnergyGap,
+    EnergyPoint,
+    EnergyState,
+    energy_deviation,
+)
 from .interpolation import fill_energy_gap, find_recorded_energy_gaps
 from .source_status import SourceStatus, SourceStatusState
 from .sources import Reading, SourceWeights, read_measurement
@@ -92,7 +98,11 @@ async def async_setup_entry(
     """Set up measurements, the active-device count, and diagnostics for each group."""
     for group in entry.subentries.values():
         device_info = group_device_info(group)
-        entities: list[SensorEntity] = [GroupEnergySensor(entry, group, device_info)]
+        # Reserve the diagnostic's entity ID before energy history can be imported.
+        entities: list[SensorEntity] = [
+            GroupEnergyDeviationSensor(group, device_info, entry.runtime_data),
+            GroupEnergySensor(entry, group, device_info),
+        ]
         power_sources = group.data[CONF_SOURCES][SensorDeviceClass.POWER]
         if group.subentry_type != GROUP_DIFFERENCE or any(
             weight > 0 for weight in power_sources.values()
@@ -112,21 +122,19 @@ async def async_setup_entry(
             GroupSourceStatusSensor(group, device_info, kind, entry.runtime_data)
             for kind in MEASUREMENTS
         )
-        entities.append(
-            GroupEnergyDeviationSensor(group, device_info, entry.runtime_data)
-        )
         entities.append(GroupActiveDevicesSensor(group, device_info))
         async_add_entities(entities, config_subentry_id=group.subentry_id)
 
 
 class GroupEnergyDeviationSensor(SensorEntity):
-    """Offer an opt-in comparison between group energy and current meter readings."""
+    """Offer an opt-in comparison with Recorder statistics for changes over time."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = False
     _attr_has_entity_name = True
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
     _attr_should_poll = False
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 3
     _attr_translation_key = DEVIATION
 
@@ -836,8 +844,9 @@ class GroupEnergySensor(GroupSensor):
     async def _async_commit_rebuild(
         self, recorder: Recorder, rebuild_id: str
     ) -> EnergyState | None:
-        """Apply a current rebuild and save its checkpoint before live publication."""
+        """Rebuild the group's two series and save their live energy checkpoint."""
         entity_id = self.entity_id
+        deviation_entity_id = self._async_deviation_entity_id()
         source_ids = self._source_ids.copy()
         source_rebuild_ids = self._async_source_rebuild_ids()
 
@@ -850,6 +859,7 @@ class GroupEnergySensor(GroupSensor):
                 entity_id=entity_id,
                 source_ids=source_ids,
                 weights=self._weights,
+                deviation_entity_id=deviation_entity_id,
             )
 
         checkpoint = await async_recorder_job(recorder, rebuild_if_current)
@@ -861,6 +871,13 @@ class GroupEnergySensor(GroupSensor):
         self._storage.states[self._group_id] = checkpoint
         await self._storage.async_save()
         return checkpoint
+
+    @callback
+    def _async_deviation_entity_id(self) -> str | None:
+        """Return the registered diagnostic ID, including excluded entities."""
+        return er.async_get(self.hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{self._group_id}_{DEVIATION}"
+        )
 
     @callback
     def _async_source_rebuild_ids(self) -> dict[str, str]:
@@ -884,7 +901,7 @@ class GroupEnergySensor(GroupSensor):
                 meter["history_rebuild_id"] = source_rebuild_ids[ref]
 
     async def _async_initial_history(self, recorder: Recorder) -> EnergyState:
-        """Save the meter checkpoint before importing history for a new group."""
+        """Save the meter checkpoint before importing the new group's histories."""
         pending = self._storage.states.get(self._group_id)
         source_rebuild_ids = self._async_source_rebuild_ids()
         history = await async_recorder_job(
@@ -905,7 +922,12 @@ class GroupEnergySensor(GroupSensor):
             await self._storage.async_save()
             await async_recorder_job(
                 recorder,
-                partial(write_history, entity_id=self.entity_id, history=history),
+                partial(
+                    write_history,
+                    entity_id=self.entity_id,
+                    history=history,
+                    deviation_entity_id=self._async_deviation_entity_id(),
+                ),
             )
         assert pending is not None
         return pending
@@ -1014,17 +1036,15 @@ class GroupEnergySensor(GroupSensor):
         self, readings: dict[str, tuple[Reading, bool]]
     ) -> float | None:
         """Return published energy minus all weighted live readings, when comparable."""
-        value = self._attr_native_value
-        if value is None or len(readings) != len(self._weights):
+        if len(readings) != len(self._weights):
             return None
-        try:
-            deviation = value - fsum(
+        return energy_deviation(
+            self._attr_native_value,
+            (
                 self._weights[ref] * reading.value
                 for ref, (reading, _) in readings.items()
-            )
-        except OverflowError:
-            return None
-        return deviation if isfinite(deviation) else None
+            ),
+        )
 
 
 class GroupPowerSensor(GroupSensor):

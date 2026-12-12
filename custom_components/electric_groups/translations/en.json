@@ -45,7 +45,7 @@
           "data_description": {
             "require_all_on": "When enabled, the group switch shows on only when all its switches and lights are on. Otherwise, a single on entity is enough.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
-            "import_history": "Combine the energy statistics already recorded for the selected members."
+            "import_history": "Calculate group energy and deviation history from the recorded energy statistics of the selected sources."
           }
         },
         "reconfigure": {
@@ -75,14 +75,14 @@
         },
         "confirm_rebuild": {
           "title": "Rebuild energy history for {group}",
-          "description": "The group energy sensor's existing history and its short-term and long-term statistics will be permanently deleted. Home Assistant recalculates the history from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
+          "description": "The existing history and short-term and long-term statistics for group energy and deviation will be permanently deleted. Home Assistant recalculates the histories from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
           "data": {
             "confirm_rebuild": "Confirm deletion and rebuild"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Confirm that the existing energy history can be deleted.",
+        "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy and deviation.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
@@ -125,7 +125,7 @@
           },
           "data_description": {
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
-            "import_history": "Combine the energy statistics already recorded for the selected members."
+            "import_history": "Calculate group energy and deviation history from the recorded energy statistics of the selected sources."
           }
         },
         "reconfigure": {
@@ -154,14 +154,14 @@
         },
         "confirm_rebuild": {
           "title": "Rebuild energy history for {group}",
-          "description": "The group energy sensor's existing history and its short-term and long-term statistics will be permanently deleted. Home Assistant recalculates the history from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
+          "description": "The existing history and short-term and long-term statistics for group energy and deviation will be permanently deleted. Home Assistant recalculates the histories from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
           "data": {
             "confirm_rebuild": "Confirm deletion and rebuild"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Confirm that the existing energy history can be deleted.",
+        "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy and deviation.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
