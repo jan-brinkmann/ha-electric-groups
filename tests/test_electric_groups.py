@@ -1947,6 +1947,103 @@ async def test_existing_sum_group_gets_availability_switch(
     assert_unavailable(hass, deviation_id)
 
 
+@pytest.mark.parametrize("group_type", [GROUP_SUM, GROUP_DIFFERENCE])
+@pytest.mark.parametrize(
+    "meter_reset", [False, True], ids=["stale-report", "meter-reset"]
+)
+async def test_partial_group_checks_apparent_meter_reset_on_reconnect(
+    recorder_mock: Recorder, hass: HomeAssistant, group_type: str, meter_reset: bool
+) -> None:
+    """Keep accumulating energy while a returning meter needs confirmation."""
+    entry = await create_integration(hass)
+    base = "sensor.main_energy"
+    member = "sensor.garden_energy"
+    base_device = register_meter_device(hass, "Main", "main_energy")
+    set_energy(hass, base, 1200)
+    set_energy(hass, member, 450)
+    selection = {CONF_NAME: "Home", CONF_ENERGY_ENTITIES: [member]}
+    if group_type == GROUP_DIFFERENCE:
+        selection[CONF_BASE_DEVICE] = base_device
+    else:
+        selection[CONF_ENERGY_ENTITIES] = [base, member]
+    result = await submit_group(hass, entry, group_type, selection)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": "switch.home_require_all_entities"},
+        blocking=True,
+    )
+    energy_id = "sensor.home_energy"
+    deviation_id = "sensor.home_deviation"
+    status_id = "sensor.home_energy_source_status"
+    await enable_entity(hass, deviation_id)
+    weight = 1 if group_type == GROUP_SUM else -1
+    deviation = -(1200 + weight * 450)
+    assert_value(hass, deviation_id, deviation)
+
+    set_energy(hass, member, STATE_UNAVAILABLE)
+    set_energy(hass, base, 1202)
+    assert_value(hass, energy_id, 2)
+    assert_unavailable(hass, deviation_id)
+
+    unconfirmed_reading = 0 if meter_reset else 449.0006
+    set_energy(hass, member, unconfirmed_reading)
+    assert_unavailable(hass, deviation_id)
+    assert_value(hass, energy_id, 2)
+    status = hass.states.get(status_id)
+    assert status is not None and status.state == "partial"
+    assert status.attributes["available_sources"] == 1
+    assert status.attributes["pending_reports"] == [member]
+
+    if meter_reset:
+        set_energy(hass, member, unconfirmed_reading)
+    else:
+        set_energy(hass, member, 449000.6, UnitOfEnergy.WATT_HOUR)
+    set_energy(hass, base, 1203)
+    assert_value(hass, energy_id, 3)
+    assert_unavailable(hass, deviation_id)
+    if meter_reset:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        set_energy(hass, member, 1)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    else:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    if not meter_reset:
+        assert_value(hass, energy_id, 3)
+        assert_unavailable(hass, deviation_id)
+        set_energy(hass, member, 451)
+        set_energy(hass, base, 1203)
+    assert_value(hass, energy_id, 3 + weight)
+    assert_value(hass, deviation_id, deviation + (weight * 450 if meter_reset else 0))
+    status = hass.states.get(status_id)
+    assert status is not None and status.state == "complete"
+    assert "pending_reports" not in status.attributes
+
+
+async def test_partial_group_reports_no_readings_when_sole_meter_is_pending(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Show zero usable readings while the only meter awaits confirmation."""
+    await create_sum_group_with_meter(hass)
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": "switch.office_require_all_entities"},
+        blocking=True,
+    )
+    meter = "sensor.meter_energy"
+    set_energy(hass, meter, STATE_UNAVAILABLE)
+    set_energy(hass, meter, 0)
+    assert_value(hass, "sensor.office_energy", 0)
+    status = hass.states.get("sensor.office_energy_source_status")
+    assert status is not None and status.state == "no_readings"
+    assert status.attributes["available_sources"] == 0
+    assert status.attributes["pending_reports"] == [meter]
+
+
 @pytest.mark.parametrize(
     ("group_type", "total"), [(GROUP_SUM, 4), (GROUP_DIFFERENCE, 2)]
 )

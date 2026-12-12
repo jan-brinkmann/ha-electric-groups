@@ -165,7 +165,7 @@ class GroupEnergyDeviationSensor(SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Require a group value and valid readings from every energy source."""
+        """Require a group value and confirmed readings from every energy source."""
         return self.native_value is not None
 
 
@@ -361,17 +361,23 @@ class GroupSensor(SensorEntity):
         pending: Collection[str] = (),
         state: SourceStatusState | None = None,
     ) -> None:
-        """Describe source coverage and any measurement-specific blocking reason."""
+        """Describe source coverage and count only usable readings in partial mode."""
         missing = self._weights.keys() - available
         missing_ids = tuple(
             sorted(self._source_ids[ref] for ref in missing if ref in self._source_ids)
         )
+        pending_ids = tuple(
+            sorted(self._source_ids[ref] for ref in pending if ref in available)
+        )
+        available_sources = len(available)
+        if not self._require_all_sources:
+            available_sources -= len(pending_ids)
         if state is None:
             if not self._weights:
                 state = SourceStatusState.NO_SOURCES
-            elif not available:
+            elif not available_sources:
                 state = SourceStatusState.NO_READINGS
-            elif not missing:
+            elif not missing and not pending:
                 state = SourceStatusState.COMPLETE
             elif self.available:
                 state = SourceStatusState.PARTIAL
@@ -383,11 +389,9 @@ class GroupSensor(SensorEntity):
             SourceStatus(
                 state=state,
                 total_sources=len(self._weights),
-                available_sources=len(available),
+                available_sources=available_sources,
                 missing_sources=missing_ids,
-                pending_reports=tuple(
-                    sorted(self._source_ids[ref] for ref in pending if ref in available)
-                ),
+                pending_reports=pending_ids,
                 unresolved_sources=len(missing) - len(missing_ids),
             ),
         )
@@ -692,32 +696,40 @@ class GroupEnergySensor(GroupSensor):
 
     @callback
     def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
-        """Process changed readings, distinguishing the first report after an outage."""
+        """Process a changed state and recognize follow-up reports for strict mode."""
         data = event.data
         self._async_source_update(
             data["entity_id"],
-            data["new_state"],
-            fresh=read_measurement(data["old_state"], SensorDeviceClass.ENERGY)
+            read_measurement(data["new_state"], SensorDeviceClass.ENERGY),
+            fresh=self._require_all_sources
+            and read_measurement(data["old_state"], SensorDeviceClass.ENERGY)
             is not None,
         )
 
     @callback
     def _async_state_reported(self, event: Event[EventStateReportedData]) -> None:
-        """Accept an unchanged reading for a base update or recovery confirmation."""
+        """Use repeated readings for base updates and strict recovery confirmation."""
         entity_id = event.data["entity_id"]
-        if self._accumulator.pending_reports or entity_id in self._base_entity_ids:
-            self._async_source_update(entity_id, event.data["new_state"], fresh=True)
+        require_all = self._require_all_sources
+        if entity_id in self._base_entity_ids or (
+            require_all and self._accumulator.pending_reports
+        ):
+            self._async_source_update(
+                entity_id,
+                read_measurement(event.data["new_state"], SensorDeviceClass.ENERGY),
+                fresh=require_all,
+            )
 
     @callback
     def _async_source_update(
-        self, entity_id: str, state: State | None, *, fresh: bool
+        self, entity_id: str, reading: Reading | None, *, fresh: bool
     ) -> None:
-        """Refresh diagnostics and confirm a source only after a valid repeat report."""
+        """Apply a source report and identify any valid strict-mode confirmation."""
         if self._waiting_for_history:
             self._async_refresh()
             return
         previous = self._attr_available, self._attr_native_value
-        valid = read_measurement(state, SensorDeviceClass.ENERGY) is not None
+        valid = reading is not None
         publish = not self._is_difference or (
             entity_id in self._base_entity_ids and valid
         )
@@ -946,10 +958,11 @@ class GroupEnergySensor(GroupSensor):
         confirmed_entity_id: str | None = None,
         accept_current_readings: bool = False,
     ) -> None:
-        """Track trusted meter deltas and wait for fresh readings in strict mode.
+        """Track meter deltas and wait for confirmations where required.
 
         Keep the last reliable reading for an unconfirmed source so a stale
         value after reconnecting cannot be mistaken for a meter reset.
+        In partial mode, keep accumulating changes from the other sources.
         Repair can accept current readings when every energy source is available.
         Publish diagnostics even while live energy is blocked by a history import.
         Update the deviation independently of the group's publish cadence.
@@ -981,14 +994,13 @@ class GroupEnergySensor(GroupSensor):
             )
             return
 
-        unavailable = self._weights.keys() - readings.keys()
         require_all = self._require_all_sources
         was_waiting = self._accumulator.all_sources_available is False or bool(
             self._accumulator.pending_reports
         )
         changed = self._accumulator.update_availability(
             self._weights,
-            unavailable,
+            readings,
             require_all=require_all,
             confirmed_ref=confirmed_ref,
             accept_current_readings=accept_current_readings,
@@ -999,15 +1011,16 @@ class GroupEnergySensor(GroupSensor):
                     ref, reading, self._weights[ref], increasing
                 )
         value = self._accumulator.total if self._accumulator.meters else None
+        all_available = self._accumulator.all_sources_available is True
         can_publish = not require_all or (
-            not unavailable and not self._accumulator.pending_reports
+            all_available and not self._accumulator.pending_reports
         )
         if self._is_difference:
             previous = self._accumulator.published_total
             if (
                 can_publish
                 and value is not None
-                and (publish or unavailable or was_waiting or previous is None)
+                and (publish or not all_available or was_waiting or previous is None)
             ):
                 self._accumulator.published_total = value
                 changed |= value != previous
@@ -1035,8 +1048,8 @@ class GroupEnergySensor(GroupSensor):
     def _energy_deviation(
         self, readings: dict[str, tuple[Reading, bool]]
     ) -> float | None:
-        """Return published energy minus all weighted live readings, when comparable."""
-        if len(readings) != len(self._weights):
+        """Return published energy minus all weighted and confirmed live readings."""
+        if len(readings) != len(self._weights) or self._accumulator.pending_reports:
             return None
         return energy_deviation(
             self._attr_native_value,
