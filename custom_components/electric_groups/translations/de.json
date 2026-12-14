@@ -83,6 +83,7 @@
       },
       "error": {
         "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie und Abweichung.",
+        "rebuild_config_not_saved": "Die Gruppeneinstellungen konnten nicht gespeichert werden. Versuche es erneut.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
@@ -162,6 +163,7 @@
       },
       "error": {
         "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie und Abweichung.",
+        "rebuild_config_not_saved": "Die Gruppeneinstellungen konnten nicht gespeichert werden. Versuche es erneut.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
