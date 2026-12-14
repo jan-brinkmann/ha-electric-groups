@@ -15,7 +15,7 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntryStore, ConfigSubentry
+from homeassistant.config_entries import ConfigSubentry
 from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -73,6 +73,7 @@ from .energy import (
     EnergyState,
     energy_deviation,
 )
+from .history_rebuild import rebuild_store
 from .interpolation import fill_energy_gap, find_recorded_energy_gaps
 from .source_status import SourceStatus, SourceStatusState
 from .sources import Reading, SourceWeights, read_measurement
@@ -816,24 +817,13 @@ class GroupEnergySensor(GroupSensor):
     async def _async_rebuild_history(
         self, recorder: Recorder, rebuild_id: str
     ) -> EnergyState | None:
-        """Verify Home Assistant saved the request before dispatching Recorder work."""
+        """Verify the confirmed request is on disk before dispatching Recorder work."""
         if not self._has_rebuild_request(rebuild_id):
             return None
-        config_entries = self.hass.config_entries
-        # Core schedules config entry writes independently from integration reloads.
-        await shield(config_entries._store.async_save(config_entries._data_to_save()))
-        # A separate store reads the file without returning Core's pending writes.
-        saved = await ConfigEntryStore(self.hass).async_load() or {}
-        saved_data = next(
-            (
-                group["data"]
-                for entry in saved.get("entries", [])
-                if entry["entry_id"] == self._entry.entry_id
-                for group in entry["subentries"]
-                if group["subentry_id"] == self._group_id
-            ),
-            {},
-        )
+        saved = await rebuild_store(self.hass, self._entry.entry_id).async_load() or {}
+        if not self._has_rebuild_request(rebuild_id):
+            return None
+        saved_data = saved.get(self._group_id, {})
         if (
             saved_data.get(CONF_HISTORY_REBUILD_ID) != rebuild_id
             or saved_data.get(CONF_SOURCES, {}).get(SensorDeviceClass.ENERGY)

@@ -28,6 +28,11 @@ from .const import (
     NAME,
 )
 from .energy import EnergyState
+from .history_rebuild import (
+    async_rebuild_lock,
+    async_restore_rebuild_configs,
+    rebuild_store,
+)
 from .members import async_register_members_panel
 from .name_prefixes import SIGNAL_NAME_PREFIXES_CHANGED
 from .source_status import SourceStatus, source_status_signal
@@ -152,13 +157,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) -> bool:
-    """Refresh translations and load each group's checkpoints and settings."""
+    """Load checkpoints and recover confirmed settings before setting up meters."""
     async_invalidate_translations(hass, {DOMAIN})
     await async_load_integrations(hass, {DOMAIN})
     store = _group_store(hass, entry)
     modes_store = _availability_store(hass, entry)
     saved = await store.async_load() or {}
     saved_modes = await modes_store.async_load() or {}
+    await async_restore_rebuild_configs(hass, entry, saved)
     states = {
         group_id: state
         for group_id, state in saved.items()
@@ -208,6 +214,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) ->
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) -> None:
-    """Remove stored checkpoints and settings for a deleted integration entry."""
+    """Remove stored checkpoints, settings, and rebuild requests for a deleted entry."""
     await _group_store(hass, entry).async_remove()
     await _availability_store(hass, entry).async_remove()
+    async with async_rebuild_lock(hass):
+        await rebuild_store(hass, entry.entry_id).async_remove()

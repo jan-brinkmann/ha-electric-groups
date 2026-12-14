@@ -32,7 +32,6 @@ from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigSubentry,
 )
-from homeassistant.config_entries import STORAGE_KEY as CONFIG_ENTRIES_STORAGE_KEY
 from homeassistant.const import (
     ATTR_DEVICE_CLASS,
     ATTR_ENTITY_ID,
@@ -58,6 +57,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import (
     async_get_cached_translations,
     async_get_translations,
@@ -65,14 +65,12 @@ from homeassistant.helpers.translation import (
 )
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
-from homeassistant.util.file import WriteError
 from pytest_homeassistant.common import (
     MockConfigEntry,
     MockUser,
     async_capture_events,
     async_fire_time_changed,
     async_mock_service,
-    flush_store,
     setup_test_component_platform,
 )
 from pytest_homeassistant.components.diagnostics import (
@@ -120,6 +118,7 @@ from custom_components.electric_groups.const import (
     MEMBERS_PANEL_PATH,
 )
 from custom_components.electric_groups.energy import EnergyGap, EnergyState
+from custom_components.electric_groups.history_rebuild import rebuild_store
 from custom_components.electric_groups.sources import SourceWeights
 from custom_components.electric_groups.statistics import (
     History,
@@ -3784,45 +3783,50 @@ async def test_rebuild_preserves_recorder_compilation_and_history_lookup(
     assert [row["state"] for row in after[unrelated]] == [200]
 
 
-@pytest.mark.parametrize("cancel_pending", [False, True])
 async def test_rebuild_waits_for_saved_selection(
     recorder_mock: Recorder,
     hass: HomeAssistant,
     hass_storage: dict,
-    cancel_pending: bool,
 ) -> None:
-    """Retry a failed config write or cancel the request on an ordinary member edit."""
+    """Keep live readings after a failed write and rebuild only after a saved retry."""
     await hass.async_start()
     original = "sensor.original_meter"
     confirmed = "sensor.confirmed_meter"
-    unconfirmed = "sensor.unconfirmed_meter"
     target = "sensor.durable_energy"
-    for entity_id in (original, confirmed, unconfirmed):
-        set_energy(hass, entity_id, 10)
+    set_energy(hass, original, 10)
+    set_energy(hass, confirmed, 10)
     entry = await create_integration(hass)
     data = {CONF_NAME: "Durable", CONF_ENERGY_ENTITIES: [original]}
     result = await submit_group(hass, entry, GROUP_SUM, data)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     (group,) = entry.subentries.values()
+    previous = group.data
     set_energy(hass, original, 17)
     assert_value(hass, target, 7)
     manager = hass.config_entries.subentries
-    store = hass.config_entries._store
-    await flush_store(store)
+    storage_key = rebuild_store(hass, entry.entry_id).key
+    async_save = Store.async_save
+
+    async def save_without_rebuild(store: Store, data: dict) -> None:
+        """Simulate Store logging a failed write and returning normally."""
+        if store.key != storage_key:
+            await async_save(store, data)
 
     flow_id = await start_history_rebuild(
         hass, entry, group, data | {CONF_ENERGY_ENTITIES: [confirmed]}
     )
     with (
-        patch.object(store, "_async_write_data", side_effect=WriteError("Disk error")),
+        patch.object(Store, "async_save", save_without_rebuild),
         patch.object(sensor, "rebuild_history", wraps=rebuild_history) as job,
     ):
         result = await manager.async_configure(flow_id, {"confirm_rebuild": True})
-        assert result["reason"] == "history_rebuild_scheduled"
+        assert result["step_id"] == "confirm_rebuild"
+        assert result["errors"] == {"base": "rebuild_config_not_saved"}
         await hass.async_block_till_done()
         job.assert_not_called()
-        assert_unavailable(hass, target)
-    rebuild_id = group.data[CONF_HISTORY_REBUILD_ID]
+        assert group.data is previous
+        assert storage_key not in hass_storage
+        assert_value(hass, target, 7)
 
     def rebuild_with_saved_config(
         recorder: Recorder,
@@ -3833,10 +3837,10 @@ async def test_rebuild_waits_for_saved_selection(
         deviation_entity_id: str | None,
     ) -> EnergyState:
         """Check the persisted flow result when Recorder starts the rebuild."""
-        (saved_entry,) = hass_storage[CONFIG_ENTRIES_STORAGE_KEY]["data"]["entries"]
-        (saved_group,) = saved_entry["subentries"]
-        assert saved_group["data"][CONF_HISTORY_REBUILD_ID] == rebuild_id
-        assert saved_group["data"][CONF_ENERGY_ENTITIES] == [confirmed]
+        saved = hass_storage[storage_key]["data"][group.subentry_id]
+        assert saved == group.data
+        assert saved[CONF_HISTORY_REBUILD_ID]
+        assert saved[CONF_ENERGY_ENTITIES] == [confirmed]
         assert weights == {confirmed: 1}
         return rebuild_history(
             recorder,
@@ -3849,26 +3853,109 @@ async def test_rebuild_waits_for_saved_selection(
     with patch.object(
         sensor, "rebuild_history", side_effect=rebuild_with_saved_config
     ) as job:
-        if cancel_pending:
-            form = await manager.async_init(
-                (entry.entry_id, GROUP_SUM),
-                context={"source": "reconfigure", "subentry_id": group.subentry_id},
-            )
-            result = await manager.async_configure(
-                form["flow_id"], data | {CONF_ENERGY_ENTITIES: [unconfirmed]}
-            )
-            assert result["reason"] == "reconfigure_successful"
-            await hass.async_block_till_done()
-            assert CONF_HISTORY_REBUILD_ID not in group.data
-            assert_value(hass, target, 7)
-        assert await hass.config_entries.async_reload(entry.entry_id)
+        result = await manager.async_configure(flow_id, {"confirm_rebuild": True})
+        assert result["reason"] == "history_rebuild_scheduled"
         await hass.async_block_till_done()
-        if cancel_pending:
-            job.assert_not_called()
-            assert_value(hass, target, 7)
-        else:
+        job.assert_called_once()
+        assert_value(hass, target, 0)
+
+
+@pytest.mark.parametrize("rebuild_state", ["pending", "completed", "cancelled"])
+async def test_rebuild_recovers_settings_when_core_write_lags(
+    recorder_mock: Recorder, hass: HomeAssistant, rebuild_state: str
+) -> None:
+    """Recover the latest saved selection even if Core reloads the pre-rebuild data."""
+    await hass.async_start()
+    original = "sensor.original_meter"
+    confirmed = "sensor.confirmed_meter"
+    replacement = "sensor.replacement_meter"
+    target = "sensor.durable_energy"
+    for entity_id in (original, confirmed, replacement):
+        set_energy(hass, entity_id, 10)
+    entry = await create_integration(hass)
+    data = {CONF_NAME: "Durable", CONF_ENERGY_ENTITIES: [original]}
+    result = await submit_group(hass, entry, GROUP_SUM, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    previous = group.data
+    set_energy(hass, original, 17)
+    assert_value(hass, target, 7)
+
+    manager = hass.config_entries.subentries
+    flow_id = await start_history_rebuild(
+        hass, entry, group, data | {CONF_ENERGY_ENTITIES: [confirmed]}
+    )
+    interruption = (
+        None if rebuild_state == "completed" else HomeAssistantError("Recorder failed")
+    )
+    with patch.object(
+        sensor, "rebuild_history", wraps=rebuild_history, side_effect=interruption
+    ) as job:
+        result = await manager.async_configure(flow_id, {"confirm_rebuild": True})
+        assert result["reason"] == "history_rebuild_scheduled"
+        await hass.async_block_till_done()
+        job.assert_called_once()
+
+    if rebuild_state == "cancelled":
+        form = await manager.async_init(
+            (entry.entry_id, GROUP_SUM),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        result = await manager.async_configure(
+            form["flow_id"], data | {CONF_ENERGY_ENTITIES: [replacement]}
+        )
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        assert CONF_HISTORY_REBUILD_ID not in group.data
+        assert_value(hass, target, 7)
+    elif rebuild_state == "completed":
+        set_energy(hass, confirmed, 12)
+        assert_value(hass, target, 2)
+    else:
+        assert_unavailable(hass, target)
+    expected = group.data
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass.config_entries.async_update_subentry(entry, group, data=previous)
+    with patch.object(sensor, "rebuild_history", wraps=rebuild_history) as job:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert group.data == expected
+        if rebuild_state == "pending":
             job.assert_called_once()
             assert_value(hass, target, 0)
+        else:
+            job.assert_not_called()
+            assert_value(hass, target, 7 if rebuild_state == "cancelled" else 2)
+
+
+async def test_rebuild_migrates_pending_request(
+    recorder_mock: Recorder, hass: HomeAssistant, hass_storage: dict
+) -> None:
+    """Move a pending pre-upgrade request to integration storage before rebuilding."""
+    await hass.async_start()
+    meter = "sensor.legacy_meter"
+    set_energy(hass, meter, 10)
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Legacy", CONF_ENERGY_ENTITIES: [meter]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    set_energy(hass, meter, 17)
+    assert_value(hass, "sensor.legacy_energy", 7)
+    storage_key = rebuild_store(hass, entry.entry_id).key
+    assert storage_key not in hass_storage
+
+    assert hass.config_entries.async_update_subentry(
+        entry, group, data=dict(group.data) | {CONF_HISTORY_REBUILD_ID: "legacy"}
+    )
+    with patch.object(sensor, "rebuild_history", wraps=rebuild_history) as job:
+        await hass.async_block_till_done()
+        job.assert_called_once()
+        assert_value(hass, "sensor.legacy_energy", 0)
+    assert hass_storage[storage_key]["data"][group.subentry_id] == group.data
+    assert group.data[CONF_HISTORY_REBUILD_ID] == "legacy"
 
 
 async def test_rebuild_with_power_thresholds_requires_separate_confirmation(
