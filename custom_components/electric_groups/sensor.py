@@ -960,9 +960,8 @@ class GroupEnergySensor(GroupSensor):
     ) -> None:
         """Track meter deltas and wait for confirmations where required.
 
-        Keep the last reliable reading for an unconfirmed source so a stale
-        value after reconnecting cannot be mistaken for a meter reset.
-        In partial mode, keep accumulating changes from the other sources.
+        Retain the last trusted meter reading during dips and apparent resets.
+        In partial mode, keep accumulating changes from confirmed sources.
         Repair can accept current readings when every energy source is available.
         Publish diagnostics even while live energy is blocked by a history import.
         Update the deviation independently of the group's publish cadence.
@@ -1005,16 +1004,15 @@ class GroupEnergySensor(GroupSensor):
             confirmed_ref=confirmed_ref,
             accept_current_readings=accept_current_readings,
         )
+        pending_reports = self._accumulator.pending_reports
         for ref, (reading, increasing) in readings.items():
-            if ref not in self._accumulator.pending_reports:
+            if ref not in pending_reports:
                 changed |= self._accumulator.update(
                     ref, reading, self._weights[ref], increasing
                 )
         value = self._accumulator.total if self._accumulator.meters else None
         all_available = self._accumulator.all_sources_available is True
-        can_publish = not require_all or (
-            all_available and not self._accumulator.pending_reports
-        )
+        can_publish = not require_all or (all_available and not pending_reports)
         if self._is_difference:
             previous = self._accumulator.published_total
             if (
@@ -1032,11 +1030,11 @@ class GroupEnergySensor(GroupSensor):
         self._attr_available = bool(self._weights) and can_publish and value is not None
         self._attr_native_value = value if self._attr_available else None
         self._storage.async_set_energy_deviation(
-            self._group_id, self._energy_deviation(readings)
+            self._group_id, self._energy_deviation(readings.keys())
         )
         self._async_update_source_status(
             readings.keys(),
-            pending=self._accumulator.pending_reports,
+            pending=pending_reports,
             state=(
                 SourceStatusState.WAITING_FOR_REPORTS
                 if self._waiting_for_reports
@@ -1045,17 +1043,15 @@ class GroupEnergySensor(GroupSensor):
         )
         self._async_update_repair(self.hass)
 
-    def _energy_deviation(
-        self, readings: dict[str, tuple[Reading, bool]]
-    ) -> float | None:
-        """Return published energy minus all weighted and confirmed live readings."""
-        if len(readings) != len(self._weights) or self._accumulator.pending_reports:
+    def _energy_deviation(self, available: Collection[str]) -> float | None:
+        """Return published energy minus the last trusted readings of all meters."""
+        if len(available) != len(self._weights) or self._accumulator.pending_reports:
             return None
         return energy_deviation(
             self._attr_native_value,
             (
-                self._weights[ref] * reading.value
-                for ref, (reading, _) in readings.items()
+                self._weights[ref] * self._accumulator.meters[ref]["value"]
+                for ref in available
             ),
         )
 
