@@ -1,5 +1,6 @@
 """Configure one Electric Groups integration and its group subentries."""
 
+from asyncio import shield
 from collections import Counter
 from collections.abc import Mapping
 from math import isfinite
@@ -22,6 +23,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_NAME, UnitOfPower
 from homeassistant.core import callback, split_entity_id
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -36,6 +38,7 @@ from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
 )
+from homeassistant.helpers.typing import UNDEFINED
 
 from .const import (
     CONF_BASE_DEVICE,
@@ -46,6 +49,7 @@ from .const import (
     CONF_NAME_PREFIXES,
     CONF_ON_OFF_ENTITIES,
     CONF_POWER_THRESHOLDS,
+    CONF_REBUILD_CONFIG_REVISION,
     CONF_REBUILD_HISTORY,
     CONF_REQUIRE_ALL_ON,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
@@ -56,6 +60,11 @@ from .const import (
     GROUP_SUM,
     MEASUREMENTS,
     NAME,
+)
+from .history_rebuild import (
+    async_rebuild_lock,
+    async_save_rebuild_configs,
+    rebuild_store,
 )
 from .name_prefixes import async_load_default_name_prefixes, parse_name_prefixes
 from .sources import (
@@ -158,13 +167,13 @@ class GroupFlow(ConfigSubentryFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Create a group with its initial settings and optional history import."""
-        return self._async_form("user", user_input)
+        return await self._async_form("user", user_input)
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
         """Edit group selections, switch settings, detection, or energy history."""
-        return self._async_form(
+        return await self._async_form(
             "reconfigure", user_input, self._get_reconfigure_subentry()
         )
 
@@ -221,7 +230,7 @@ class GroupFlow(ConfigSubentryFlow):
             if not self._async_has_usable_members(data):
                 errors.setdefault("base", "select_members")
             if not errors:
-                return self._async_save_group(data, subentry, rebuild=rebuild)
+                return await self._async_save_group(data, subentry, rebuild=rebuild)
         return self._async_detection_form(
             members, power_entities, on_off_entities, errors, user_input=user_input
         )
@@ -231,18 +240,17 @@ class GroupFlow(ConfigSubentryFlow):
     ) -> SubentryFlowResult:
         """Save the new selections and queue a rebuild after explicit consent."""
         if user_input is not None and user_input[_CONF_CONFIRM_REBUILD]:
-            subentry = self._get_reconfigure_subentry()
-            if subentry.data is not self._rebuild_previous_data:
-                return self.async_abort(reason="rebuild_group_changed")
-            if self._async_has_cycle(subentry, self._rebuild_data[CONF_SOURCES]):
-                return self._async_show_rebuild_confirmation({"base": "cyclic_group"})
             data = self._rebuild_data | {CONF_HISTORY_REBUILD_ID: uuid4().hex}
-            return self.async_update_and_abort(
-                self._get_entry(),
-                subentry,
-                title=data[CONF_NAME],
-                data=data,
-                reason="history_rebuild_scheduled",
+            return await shield(
+                self.hass.async_create_task(
+                    self._async_update_group(
+                        self._get_reconfigure_subentry(),
+                        self._rebuild_previous_data,
+                        data,
+                        rebuild=True,
+                    ),
+                    "save Electric Groups rebuild request",
+                )
             )
         return self._async_show_rebuild_confirmation(
             {"base": "confirm_history_rebuild"} if user_input is not None else {}
@@ -262,8 +270,7 @@ class GroupFlow(ConfigSubentryFlow):
             description_placeholders={"group": self._rebuild_data[CONF_NAME]},
         )
 
-    @callback
-    def _async_form(
+    async def _async_form(
         self,
         step: str,
         user_input: dict[str, Any] | None,
@@ -329,7 +336,7 @@ class GroupFlow(ConfigSubentryFlow):
             if not self._async_has_usable_members(data):
                 errors.setdefault("base", "select_members")
             if not errors:
-                return self._async_save_group(data, subentry, rebuild=rebuild)
+                return await self._async_save_group(data, subentry, rebuild=rebuild)
 
         return self.async_show_form(
             step_id=step,
@@ -588,8 +595,7 @@ class GroupFlow(ConfigSubentryFlow):
             errors["base"] = "cyclic_group"
         return errors
 
-    @callback
-    def _async_save_group(
+    async def _async_save_group(
         self, data: dict[str, Any], subentry: ConfigSubentry | None, *, rebuild: bool
     ) -> SubentryFlowResult:
         """Save the validated settings or ask for confirmation of a rebuild."""
@@ -604,12 +610,89 @@ class GroupFlow(ConfigSubentryFlow):
             self._rebuild_data = data
             self._rebuild_previous_data = previous
             return self._async_show_rebuild_confirmation({})
-        if CONF_HISTORY_REBUILD_ID in previous and data[CONF_SOURCES] == previous.get(
-            CONF_SOURCES
-        ):
-            data[CONF_HISTORY_REBUILD_ID] = previous[CONF_HISTORY_REBUILD_ID]
-        return self.async_update_and_abort(
-            self._get_entry(), subentry, title=data[CONF_NAME], data=data
+        return await shield(
+            self.hass.async_create_task(
+                self._async_update_group(subentry, previous, data, rebuild=False),
+                "save Electric Groups settings",
+            )
+        )
+
+    async def _async_update_group(
+        self,
+        subentry: ConfigSubentry,
+        previous: Mapping[str, Any],
+        data: dict[str, Any],
+        *,
+        rebuild: bool,
+    ) -> SubentryFlowResult:
+        """Persist the rebuild settings before publishing the group update to Core."""
+        entry = self._get_entry()
+        group_id = subentry.subentry_id
+        async with async_rebuild_lock(self.hass):
+            if (
+                entry.subentries.get(group_id) is not subentry
+                or subentry.data is not previous
+            ):
+                return self.async_abort(reason="rebuild_group_changed")
+            if self._async_has_cycle(subentry, data[CONF_SOURCES]):
+                return self._async_group_save_error(data, rebuild, "cyclic_group")
+
+            try:
+                configs = (
+                    await rebuild_store(self.hass, entry.entry_id).async_load() or {}
+                )
+                latest = previous
+                revision = previous.get(CONF_REBUILD_CONFIG_REVISION, 0)
+                if (saved := configs.get(group_id)) is not None and (
+                    saved[CONF_REBUILD_CONFIG_REVISION] > revision
+                ):
+                    latest = saved
+                    revision = saved[CONF_REBUILD_CONFIG_REVISION]
+                if (
+                    not rebuild
+                    and (rebuild_id := latest.get(CONF_HISTORY_REBUILD_ID)) is not None
+                    and data[CONF_SOURCES] == latest.get(CONF_SOURCES)
+                ):
+                    data[CONF_HISTORY_REBUILD_ID] = rebuild_id
+                if revision:
+                    data[CONF_REBUILD_CONFIG_REVISION] = revision
+                if (rebuild or revision) and data != latest:
+                    # Save later edits so recovery cannot restore a cancelled request.
+                    data[CONF_REBUILD_CONFIG_REVISION] = revision + 1
+                    await async_save_rebuild_configs(
+                        self.hass, entry.entry_id, configs | {group_id: data}
+                    )
+            except HomeAssistantError:
+                return self._async_group_save_error(
+                    data, rebuild, "rebuild_config_not_saved"
+                )
+
+            if (
+                self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
+                or entry.subentries.get(group_id) is not subentry
+                or subentry.data is not previous
+            ):
+                return self.async_abort(reason="rebuild_group_changed")
+            return self.async_update_and_abort(
+                entry,
+                subentry,
+                title=data[CONF_NAME],
+                data=data,
+                reason="history_rebuild_scheduled" if rebuild else UNDEFINED,
+            )
+
+    @callback
+    def _async_group_save_error(
+        self, data: dict[str, Any], rebuild: bool, error: str
+    ) -> SubentryFlowResult:
+        """Return to the confirmation or selection form when a save can be retried."""
+        errors = {"base": error}
+        if rebuild:
+            return self._async_show_rebuild_confirmation(errors)
+        return self.async_show_form(
+            step_id=SOURCE_RECONFIGURE,
+            data_schema=self._async_schema(data, creating=False),
+            errors=errors,
         )
 
     @callback

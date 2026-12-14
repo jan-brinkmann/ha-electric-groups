@@ -83,6 +83,7 @@
       },
       "error": {
         "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy and deviation.",
+        "rebuild_config_not_saved": "The group settings could not be saved. Try again.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
@@ -162,6 +163,7 @@
       },
       "error": {
         "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy and deviation.",
+        "rebuild_config_not_saved": "The group settings could not be saved. Try again.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
