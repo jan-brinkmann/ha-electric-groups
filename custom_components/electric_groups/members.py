@@ -1,17 +1,21 @@
 """Expose a group's configured members to its Home Assistant panel."""
 
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import probatio as prob
 from homeassistant.components import panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.recorder import get_instance
 from homeassistant.components.sensor import SensorDeviceClass
 from homeassistant.config_entries import ConfigSubentry
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ACTIVE_DEVICES,
@@ -33,6 +37,7 @@ from .name_prefixes import (
 )
 from .source_status import source_status_signal
 from .sources import SourceWeights, member_device_ids
+from .statistics import async_wait_for_recorder, read_period_energy
 
 if TYPE_CHECKING:
     from . import ElectricGroupsEntry
@@ -40,6 +45,12 @@ if TYPE_CHECKING:
 _MODULE_URL = "/electric_groups_static/members.js"
 _GROUP_SYMBOLS_URL = "/electric_groups_static/group-symbols.png"
 _PANEL_COMPONENT = "electric-groups-members-panel"
+_ROLLING_PERIODS = {
+    "last_24_hours": timedelta(hours=24),
+    "last_7_days": timedelta(days=7),
+    "last_30_days": timedelta(days=30),
+    "last_365_days": timedelta(days=365),
+}
 _UNIT_CONVERSIONS = {
     kind: {
         "unit": target_unit,
@@ -68,7 +79,7 @@ class MemberSensor(TypedDict):
 
 
 async def async_register_members_panel(hass: HomeAssistant, _component: str) -> None:
-    """Load prefix defaults and register the admin-only panel and WebSocket command."""
+    """Load prefix defaults and register the admin-only panel and commands."""
     await async_load_default_name_prefixes(hass)
     component = Path(__file__).parent
     module = component / "frontend" / "members.js"
@@ -80,6 +91,7 @@ async def async_register_members_panel(hass: HomeAssistant, _component: str) -> 
         ]
     )
     websocket_api.async_register_command(hass, _async_websocket_members)
+    websocket_api.async_register_command(hass, _async_websocket_period_energy)
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=MEMBERS_PANEL_PATH,
@@ -335,6 +347,25 @@ def _async_subscribe_members(
     send_members()
 
 
+@callback
+def _async_find_group(
+    hass: HomeAssistant, group_id: str
+) -> tuple[ElectricGroupsEntry, ConfigSubentry, dr.DeviceEntry] | None:
+    """Find the configuration and device for a group the panel can display."""
+    devices = dr.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        group = entry.subentries.get(group_id)
+        if group is None:
+            continue
+        device = devices.async_get_device_by_identifier(
+            (DOMAIN, group_id), entry.entry_id
+        )
+        if device is not None:
+            return entry, group, device
+        break
+    return None
+
+
 @websocket_api.require_admin
 @websocket_api.websocket_command(
     {
@@ -348,24 +379,62 @@ def _async_websocket_members(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Return the members overview once or subscribe to its updates."""
-    group_id = msg["group_id"]
-    devices = dr.async_get(hass)
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        group = entry.subentries.get(group_id)
-        if group is None:
-            continue
-        device = devices.async_get_device_by_identifier(
-            (DOMAIN, group_id), entry.entry_id
-        )
-        if device is not None:
-            if msg["subscribe"]:
-                _async_subscribe_members(
-                    hass, connection, msg["id"], entry, group, device
-                )
-            else:
-                connection.send_result(
-                    msg["id"], _async_members(hass, entry, group, device)
-                )
-            return
-        break
-    connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Group not found")
+    if (configured := _async_find_group(hass, msg["group_id"])) is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Group not found")
+        return
+    entry, group, device = configured
+    if msg["subscribe"]:
+        _async_subscribe_members(hass, connection, msg["id"], entry, group, device)
+    else:
+        connection.send_result(msg["id"], _async_members(hass, entry, group, device))
+
+
+def _period_start(period: str, now: datetime) -> datetime:
+    """Use Home Assistant's calendar or a fixed lookback from the UTC instant."""
+    if (duration := _ROLLING_PERIODS.get(period)) is not None:
+        return now - duration
+
+    day = dt_util.as_local(now).date()
+    if period == "week":
+        day -= timedelta(days=day.weekday())
+    elif period == "month":
+        day = day.replace(day=1)
+    elif period == "year":
+        day = day.replace(month=1, day=1)
+    return dt_util.as_utc(dt_util.start_of_local_day(day))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        "type": f"{DOMAIN}/period_energy",
+        prob.Required("group_id"): str,
+        prob.Required("entity_ids"): prob.All([cv.strict_entity_id], prob.Coerce(set)),
+        prob.Required("period"): prob.Any(
+            "today", "week", "month", "year", *_ROLLING_PERIODS
+        ),
+    }
+)
+@websocket_api.async_response
+async def _async_websocket_period_energy(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Read kWh changes for the displayed meters and selected period."""
+    if _async_find_group(hass, msg["group_id"]) is None:
+        connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Group not found")
+        return
+    now = dt_util.utcnow()
+    period = msg["period"]
+    recorder = get_instance(hass)
+    await async_wait_for_recorder(recorder)
+    connection.send_result(
+        msg["id"],
+        await recorder.async_add_executor_job(
+            read_period_energy,
+            recorder,
+            msg["entity_ids"],
+            _period_start(period, now),
+            now,
+            period in _ROLLING_PERIODS,
+        ),
+    )

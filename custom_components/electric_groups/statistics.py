@@ -1,11 +1,12 @@
-"""Import and rebuild group energy and deviation from Recorder meter statistics."""
+"""Read and rebuild Electric Groups energy and deviation from Recorder statistics."""
 
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from math import fsum, isclose, isfinite
+from itertools import product
+from math import ceil, floor, fsum, isclose, isfinite
 from typing import Literal
 
 from homeassistant.components.recorder import is_entity_recorded
@@ -15,6 +16,8 @@ from homeassistant.components.recorder.db_schema import (
     States,
     StatesMeta,
     Statistics,
+    StatisticsBase,
+    StatisticsMeta,
     StatisticsRuns,
     StatisticsShortTerm,
 )
@@ -45,10 +48,12 @@ from homeassistant.const import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.json import json_bytes
+from homeassistant.helpers.recorder import session_scope
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, desc, func, literal, or_, select, union_all, update
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import Select
 
 from .energy import EnergyState, MeterCheckpoint, energy_deviation
 from .sources import Reading, SourceWeights
@@ -221,6 +226,175 @@ def _last_compiled_interval(session: Session) -> datetime | None:
     """Return the UTC start of Recorder's most recently committed statistics run."""
     last_run = session.scalar(select(func.max(StatisticsRuns.start)))
     return last_run.replace(tzinfo=UTC) if last_run is not None else None
+
+
+@dataclass(frozen=True)
+class _PeriodSum:
+    """A meter's cumulative sum at the end of a Recorder interval."""
+
+    end: float
+    total: float
+    unit: str
+
+
+def _energy_sums_at(
+    table: type[StatisticsBase],
+    entity_ids: set[str],
+    earliest_start: float,
+    latest_start: float,
+    *,
+    opening: bool,
+    resolution: int,
+) -> Select[tuple[str | None, str | None, float, float | None, bool, int, float]]:
+    """Select the latest energy sum within an inclusive range of interval starts.
+
+    A five-minute statistic ending on an hour boundary can also be used as an
+    hourly checkpoint.
+    """
+    seconds = table.duration.total_seconds()
+    latest_id = (
+        select(table.id)
+        .where(
+            table.metadata_id == StatisticsMeta.id,
+            table.start_ts.between(earliest_start, latest_start),
+            table.sum.is_not(None),
+        )
+        .order_by(table.start_ts.desc())
+        .limit(1)
+        .correlate(StatisticsMeta)
+        .scalar_subquery()
+    )
+    return (
+        select(
+            StatisticsMeta.statistic_id,
+            StatisticsMeta.unit_of_measurement,
+            (table.start_ts + seconds).label("interval_end"),
+            table.sum,
+            literal(opening).label("opening"),
+            literal(resolution).label("resolution"),
+            literal(seconds).label("interval_seconds"),
+        )
+        .select_from(StatisticsMeta)
+        .join(table, table.id == latest_id)
+        .where(
+            StatisticsMeta.statistic_id.in_(entity_ids),
+            StatisticsMeta.has_sum.is_(True),
+            StatisticsMeta.unit_of_measurement.in_(EnergyConverter.VALID_UNITS),
+            or_(
+                StatisticsMeta.unit_class.is_(None),
+                StatisticsMeta.unit_class == EnergyConverter.UNIT_CLASS,
+            ),
+        )
+    )
+
+
+def read_period_energy(
+    recorder: Recorder,
+    entity_ids: set[str],
+    start: datetime,
+    end: datetime,
+    rolling: bool = False,
+) -> dict[str, float | None]:
+    """Read changes in recorded energy sums in kWh on the Recorder read executor.
+
+    Count whole intervals inside the selected period. Match the resolution of
+    the opening and closing checkpoints for rolling periods. Return None for a
+    meter with data and no suitable opening sum. Omit meters without a completed
+    statistic in the period.
+    """
+    if not entity_ids:
+        return {}
+    start_ts = start.timestamp()
+    end_ts = end.timestamp()
+    queries = []
+    for table, resolution in (
+        (StatisticsShortTerm, _FIVE_MINUTES),
+        (Statistics, _HOUR),
+    ):
+        opening_start = ceil(start_ts / resolution) * resolution - resolution
+        queries.append(
+            _energy_sums_at(
+                table,
+                entity_ids,
+                opening_start,
+                opening_start,
+                opening=True,
+                resolution=resolution,
+            )
+        )
+        # A roll-up that starts before the cutoff can contain only earlier readings.
+        queries.append(
+            _energy_sums_at(
+                table,
+                entity_ids,
+                start_ts,
+                end_ts - resolution,
+                opening=False,
+                resolution=resolution,
+            )
+        )
+    if rolling:
+        # The short-term sum on the last hour boundary can be available before
+        # the corresponding hourly roll-up.
+        last_hour_end = floor(end_ts / _HOUR) * _HOUR
+        closing_bucket_start = last_hour_end - _FIVE_MINUTES
+        queries.append(
+            _energy_sums_at(
+                StatisticsShortTerm,
+                entity_ids,
+                max(start_ts, closing_bucket_start),
+                closing_bucket_start,
+                opening=False,
+                resolution=_HOUR,
+            )
+        )
+    # Read both boundaries in one snapshot, including during a history rebuild.
+    # Prefer the five-minute statistic when both intervals end at the same time.
+    query = union_all(*queries).order_by(desc("interval_end"), "interval_seconds")
+    opening_sums: dict[tuple[str, int], _PeriodSum] = {}
+    closing_sums: dict[tuple[str, int], _PeriodSum] = {}
+    with session_scope(session=recorder.get_session(), read_only=True) as session:
+        for (
+            entity_id,
+            unit,
+            interval_end,
+            total,
+            opening,
+            resolution,
+            _seconds,
+        ) in session.execute(query):
+            assert entity_id is not None and unit is not None and total is not None
+            if isfinite(total):
+                sums = opening_sums if opening else closing_sums
+                sums.setdefault(
+                    (entity_id, resolution), _PeriodSum(interval_end, total, unit)
+                )
+
+    readings: dict[str, float | None] = {}
+    for entity_id in entity_ids:
+        keys = ((entity_id, _FIVE_MINUTES), (entity_id, _HOUR))
+        starts = tuple(opening_sums.get(key) for key in keys)
+        ends = tuple(closing_sums.get(key) for key in keys)
+        if not any(ends):
+            continue
+        pairs = zip(starts, ends, strict=True) if rolling else product(starts, ends)
+        window = max(
+            (
+                (first, last)
+                for first, last in pairs
+                if first and last and first.end < last.end
+            ),
+            key=lambda pair: (pair[1].end, -pair[0].end),
+            default=None,
+        )
+        if window is None:
+            readings[entity_id] = None
+            continue
+        first, last = window
+        value = EnergyConverter.convert(last.total - first.total, last.unit, _UNIT)
+        if isfinite(value):
+            readings[entity_id] = value
+    return readings
 
 
 def prepare_history(

@@ -71,6 +71,12 @@ A sum group sensor is unavailable if you select no entities for that measurement
 
 The configuration link under **Device info** on the group device page opens the members overview. The tables show group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation and any notices about missing values or pending meter reports. The base device of a difference group and sensors without a device have separate tables. Select a device name to open its page, or select **Energy** or **Power** beneath it to open the corresponding entity. The measurements under **Group readings** also link to their entities. For sensors without a device, select the sensor name.
 
+Use **Energy period** to view the group's and its meters' energy for today, this week, this month, this calendar year, or the last 24 hours, 7 days, 30 days, or 365 days. Calendar periods use Home Assistant's time zone, with weeks starting on Monday. Rolling periods count back in 24-hour days. The period applies to energy sorting as well.
+
+The browser remembers the selection and defaults to **Current meter readings**. This option displays the meter readings as reported by the devices and the group's current energy value. A device's reading includes any consumption it counted before Home Assistant began recording it.
+
+Period readings use complete five-minute or hourly Recorder intervals inside the selected period. Rolling periods use the same resolution at both boundaries. An hourly result therefore covers whole UTC hours inside the period. A meter with data for the period and no suitable opening value shows **No data at period start**. A meter without a completed statistic in the period shows **No statistics available**. With automatic updates enabled, the overview checks for new statistics every minute.
+
 The **Update automatically** switch is on by default. Turn it off to freeze the displayed readings, on/off states, and notices. Turn it back on to see the latest values immediately.
 
 The **Limit kWh to three decimal places** switch is on by default and rounds kWh readings in these tables as needed, with ties rounded away from zero. Your browser remembers both settings.
@@ -81,7 +87,7 @@ Turn on **Ignore name prefixes** to sort `MQTT Bathroom` under B (for Bathroom).
 
 The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Home Assistant reads changes to this file the next time it starts. An empty or missing file gives you an empty default list. You can enter your own prefixes or save an empty list in the configuration dialog.
 
-The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and in the members overview. It shows group energy minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
+The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and as **Deviation (current)** in the members overview. It shows the group's current energy reading minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
 
 Importing or rebuilding energy history also calculates historical deviations from the selected sources' readings at the same interval end. Five-minute deviations require a five-minute reading from each source. Intervals with missing readings have gaps. Recorder stores the results even if the diagnostic sensor is still disabled, provided Recorder includes the entity. A confirmed rebuild can replace existing deviation history.
 

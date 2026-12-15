@@ -1,10 +1,11 @@
 """Exercise group configuration, live readings, and the Recorder handoff."""
 
 from asyncio import timeout
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from attr import evolve
@@ -119,11 +120,13 @@ from custom_components.electric_groups.const import (
 )
 from custom_components.electric_groups.energy import EnergyGap, EnergyState
 from custom_components.electric_groups.history_rebuild import rebuild_store
+from custom_components.electric_groups.members import _period_start
 from custom_components.electric_groups.sources import SourceWeights
 from custom_components.electric_groups.statistics import (
     History,
     deviation_statistics_metadata,
     energy_statistics_metadata,
+    read_period_energy,
     rebuild_history,
     write_history,
 )
@@ -1582,6 +1585,268 @@ async def test_group_members_page(
     await hass.async_block_till_done()
     await ws.send_json_auto_id(command)
     assert (await ws.receive_json())["error"]["code"] == "not_found"
+
+
+@pytest.mark.parametrize(
+    ("period", "expected"),
+    [
+        ("today", "2026-03-28T23:00:00+00:00"),
+        ("week", "2026-03-22T23:00:00+00:00"),
+        ("month", "2026-02-28T23:00:00+00:00"),
+        ("year", "2025-12-31T23:00:00+00:00"),
+        ("last_24_hours", "2026-03-28T20:17:00+00:00"),
+        ("last_7_days", "2026-03-22T20:17:00+00:00"),
+        ("last_30_days", "2026-02-27T20:17:00+00:00"),
+        ("last_365_days", "2025-03-29T20:17:00+00:00"),
+    ],
+)
+def test_members_period_start(period: str, expected: str) -> None:
+    """Use local calendar starts and elapsed rolling durations across a DST change."""
+    now = datetime(2026, 3, 29, 20, 17, tzinfo=UTC)
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin")):
+        assert _period_start(period, now) == datetime.fromisoformat(expected)
+
+
+async def test_group_members_period_energy(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    hass_read_only_access_token: str,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Read energy and report missing baselines for the panel's meter snapshot."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    entry = await create_integration(hass)
+    ws = await hass_ws_client()
+    readonly_ws = await hass_ws_client(access_token=hass_read_only_access_token)
+    now = datetime(2026, 3, 29, 20, 17, tzinfo=UTC)
+    freezer.move_to(now)
+    base = register_meter_device(hass, "Main", "base_meter")
+    member = register_meter_device(hass, "Plug", "plug_meter")
+    set_energy(hass, "sensor.base_meter", 100)
+    set_energy(hass, "sensor.plug_meter", 1000, UnitOfEnergy.WATT_HOUR)
+    set_energy(hass, "sensor.stale_meter", 10)
+    set_energy(hass, "sensor.truncated_meter", 1510)
+    result = await submit_group(
+        hass,
+        entry,
+        GROUP_DIFFERENCE,
+        {
+            CONF_NAME: "Remaining",
+            CONF_BASE_DEVICE: base,
+            CONF_DEVICES: [member],
+            CONF_ENERGY_ENTITIES: ["sensor.stale_meter", "sensor.truncated_meter"],
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group_id,) = entry.subentries
+
+    hour = now.replace(minute=0)
+    midnight = datetime(2026, 3, 28, 23, tzinfo=UTC)
+    old_hour = hour - timedelta(days=365)
+    closing_hour = hour - timedelta(hours=1)
+    last_sample = hour + timedelta(minutes=10)
+    rolling_start = hour + timedelta(minutes=15) - timedelta(days=1)
+    incomplete_sample = hour + timedelta(minutes=15)
+    for entity_id, unit, samples in (
+        (
+            "sensor.remaining_energy",
+            UnitOfEnergy.KILO_WATT_HOUR,
+            [
+                (Statistics, old_hour, 2, 2),
+                (Statistics, midnight - timedelta(hours=1), 10, 10),
+                (Statistics, closing_hour, 8, 8),
+                (StatisticsShortTerm, rolling_start, 5, 5),
+                (StatisticsShortTerm, midnight - timedelta(minutes=5), 11, 11),
+                (StatisticsShortTerm, last_sample, 9, 9),
+                (StatisticsShortTerm, incomplete_sample, 99, 99),
+            ],
+        ),
+        (
+            "sensor.plug_meter",
+            UnitOfEnergy.WATT_HOUR,
+            [
+                (Statistics, old_hour, 14000, 1200),
+                (Statistics, midnight - timedelta(hours=1), 15000, 3500),
+                (Statistics, closing_hour, 600, 4600),
+                (StatisticsShortTerm, rolling_start, 14600, 3100),
+                (StatisticsShortTerm, last_sample, 1000, 5000),
+            ],
+        ),
+        (
+            "sensor.base_meter",
+            UnitOfEnergy.KILO_WATT_HOUR,
+            [
+                (Statistics, old_hour, 100, 30),
+                (StatisticsShortTerm, rolling_start, 100, 30),
+                (StatisticsShortTerm, midnight - timedelta(minutes=5), 100, 30),
+                (StatisticsShortTerm, hour - timedelta(minutes=5), 100, 30),
+                (StatisticsShortTerm, last_sample, 100, 30),
+            ],
+        ),
+        (
+            "sensor.stale_meter",
+            UnitOfEnergy.KILO_WATT_HOUR,
+            [(Statistics, old_hour, 10, 3)],
+        ),
+        (
+            "sensor.truncated_meter",
+            UnitOfEnergy.KILO_WATT_HOUR,
+            [
+                (Statistics, midnight - timedelta(hours=3), 1490, 990),
+                (StatisticsShortTerm, midnight + timedelta(minutes=5), 1500, 1000),
+                (StatisticsShortTerm, last_sample, 1510, 1010),
+            ],
+        ),
+        (
+            "sensor.retired_meter",
+            UnitOfEnergy.KILO_WATT_HOUR,
+            [
+                (StatisticsShortTerm, midnight - timedelta(minutes=5), 950, 30),
+                (StatisticsShortTerm, last_sample, 954, 34),
+            ],
+        ),
+    ):
+        metadata = energy_statistics_metadata(entity_id)
+        metadata["unit_of_measurement"] = unit
+        for table in (Statistics, StatisticsShortTerm):
+            if rows := [
+                StatisticData(start=start, state=state, sum=total)
+                for kind, start, state, total in samples
+                if kind is table
+            ]:
+                recorder_mock.async_import_statistics(metadata, rows, table)
+    await async_wait_recording_done(hass)
+
+    command = {
+        "type": f"{DOMAIN}/period_energy",
+        "group_id": group_id,
+        "entity_ids": [
+            "sensor.remaining_energy",
+            "sensor.plug_meter",
+            "sensor.base_meter",
+            "sensor.stale_meter",
+            "sensor.truncated_meter",
+        ],
+    }
+    with (
+        patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin")),
+        patch.object(
+            recorder_mock,
+            "async_add_executor_job",
+            wraps=recorder_mock.async_add_executor_job,
+        ) as executor,
+    ):
+        for period, group_total, plug_total in (
+            ("today", -2, 1.5),
+            ("last_24_hours", 4, 1.9),
+            ("last_365_days", 6, 3.4),
+        ):
+            await ws.send_json_auto_id(command | {"period": period})
+            readings = (await ws.receive_json())["result"]
+            assert readings.pop("sensor.truncated_meter") is None
+            assert readings == pytest.approx(
+                {
+                    "sensor.remaining_energy": group_total,
+                    "sensor.plug_meter": plug_total,
+                    "sensor.base_meter": 0,
+                }
+            )
+            assert executor.call_args.args[0] is read_period_energy
+
+        # A paused panel can still display meters removed from the current group.
+        await ws.send_json_auto_id(
+            command | {"period": "today", "entity_ids": ["sensor.retired_meter"]}
+        )
+        assert (await ws.receive_json())["result"] == {"sensor.retired_meter": 4}
+
+    await ws.send_json_auto_id(command | {"period": "invalid"})
+    assert (await ws.receive_json())["error"]["code"] == "invalid_format"
+    await ws.send_json_auto_id(command | {"period": "today", "group_id": "missing"})
+    assert (await ws.receive_json())["error"]["code"] == "not_found"
+
+    await readonly_ws.send_json_auto_id(command | {"period": "today"})
+    assert (await readonly_ws.receive_json())["error"]["code"] == "unauthorized"
+
+
+@pytest.mark.parametrize("days", [30, 365])
+async def test_rolling_period_uses_whole_hours_without_short_term_baseline(
+    recorder_mock: Recorder, hass: HomeAssistant, days: int
+) -> None:
+    """Use hour boundaries inside the requested window when its start is archived."""
+    end = datetime(2026, 3, 29, 10, 50, tzinfo=UTC)
+    start = end - timedelta(days=days)
+    first_hour = start.replace(minute=0)
+    last_hour = end.replace(minute=0) - timedelta(hours=1)
+    entity_id = "sensor.archived_meter"
+    metadata = energy_statistics_metadata(entity_id)
+    recorder_mock.async_import_statistics(
+        metadata,
+        [
+            StatisticData(start=first_hour - timedelta(hours=1), sum=100, state=100),
+            StatisticData(start=first_hour, sum=120, state=120),
+            StatisticData(start=last_hour, sum=158, state=158),
+        ],
+        Statistics,
+    )
+    recorder_mock.async_import_statistics(
+        metadata,
+        [StatisticData(start=end - timedelta(minutes=5), sum=170, state=170)],
+        StatisticsShortTerm,
+    )
+    await async_wait_recording_done(hass)
+
+    assert await recorder_mock.async_add_executor_job(
+        read_period_energy, recorder_mock, {entity_id}, start, end, True
+    ) == {entity_id: 38}
+
+
+async def test_period_energy_ignores_rollups_straddling_local_midnight(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Require readings inside a local day when midnight splits a UTC hour."""
+    end = datetime(2026, 3, 29, 20, 17, tzinfo=UTC)
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Asia/Kolkata")):
+        start = _period_start("today", end)
+    straddling_hour = start.replace(minute=0)
+    for entity_id, hourly, short_term in (
+        (
+            "sensor.offline_meter",
+            [(straddling_hour - timedelta(hours=1), 10), (straddling_hour, 12)],
+            [(start - timedelta(minutes=15), 12)],
+        ),
+        (
+            "sensor.current_meter",
+            [(straddling_hour, 55)],
+            [(start - timedelta(minutes=5), 50), (start + timedelta(minutes=10), 55)],
+        ),
+        (
+            "sensor.hourly_meter",
+            [(straddling_hour, 25), (straddling_hour + timedelta(hours=1), 30)],
+            [],
+        ),
+    ):
+        metadata = energy_statistics_metadata(entity_id)
+        for table, rows in ((Statistics, hourly), (StatisticsShortTerm, short_term)):
+            if rows:
+                recorder_mock.async_import_statistics(
+                    metadata,
+                    [
+                        StatisticData(start=ts, sum=total, state=total)
+                        for ts, total in rows
+                    ],
+                    table,
+                )
+    await async_wait_recording_done(hass)
+
+    assert await recorder_mock.async_add_executor_job(
+        read_period_energy,
+        recorder_mock,
+        {"sensor.offline_meter", "sensor.current_meter", "sensor.hourly_meter"},
+        start,
+        end,
+    ) == {"sensor.current_meter": 5, "sensor.hourly_meter": 5}
 
 
 @pytest.mark.parametrize(
