@@ -16,6 +16,15 @@ const measurementIcons = {
   active_devices: "mdi:power-plug",
 };
 
+const millisecondsPerDay = 86_400_000;
+const rollingPeriodDays = {
+  last_24_hours: 1,
+  last_7_days: 7,
+  last_30_days: 30,
+  last_365_days: 365,
+};
+const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/;
+
 const messages = {
   en: {
     back: "Back to group device",
@@ -35,6 +44,7 @@ const messages = {
     energyPeriods: {
       all: "Current meter readings",
       today: "Today",
+      yesterday: "Yesterday",
       week: "This week",
       month: "This month",
       year: "This calendar year",
@@ -42,11 +52,18 @@ const messages = {
       last_7_days: "Last 7 days",
       last_30_days: "Last 30 days",
       last_365_days: "Last 365 days",
+      custom: "Custom range",
     },
+    startDate: "Start date",
+    endDate: "End date",
+    datesRequired: "Choose a valid start and end date.",
+    datesReversed: "The end date must be on or after the start date.",
     energyLoading: "Loading energy usage…",
     energyError: "Energy usage could not be loaded.",
-    energyIncomplete: "No data at period start",
+    energyIncomplete: "Insufficient statistics",
     energyUnavailable: "No statistics available",
+    onlyPositiveEnergy: "Show only members with energy usage",
+    noMatchingMembers: "No group members match the selected filters.",
     limitEnergyDecimals: "Limit kWh to three decimal places",
     onlyActive: "Show only active devices",
     activeCount: "{count} on",
@@ -100,6 +117,7 @@ const messages = {
     energyPeriods: {
       all: "Aktuelle Zählerstände",
       today: "Heute",
+      yesterday: "Gestern",
       week: "Diese Woche",
       month: "Dieser Monat",
       year: "Dieses Kalenderjahr",
@@ -107,11 +125,18 @@ const messages = {
       last_7_days: "Letzte 7 Tage",
       last_30_days: "Letzte 30 Tage",
       last_365_days: "Letzte 365 Tage",
+      custom: "Benutzerdefiniert",
     },
+    startDate: "Startdatum",
+    endDate: "Enddatum",
+    datesRequired: "Wähle ein gültiges Start- und Enddatum.",
+    datesReversed: "Das Enddatum muss am oder nach dem Startdatum liegen.",
     energyLoading: "Energieverbrauch wird geladen …",
     energyError: "Der Energieverbrauch konnte nicht geladen werden.",
-    energyIncomplete: "Kein Anfangswert",
+    energyIncomplete: "Zu wenige Statistikwerte",
     energyUnavailable: "Keine Statistikdaten verfügbar",
+    onlyPositiveEnergy: "Nur Mitglieder mit Verbrauch",
+    noMatchingMembers: "Keine Gruppenmitglieder passen zu den gewählten Filtern.",
     limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
     onlyActive: "Nur eingeschaltete Geräte",
     activeCount: "{count} eingeschaltet",
@@ -152,6 +177,50 @@ const messages = {
   },
 };
 
+/** Format an instant as an ISO date with the supplied time zone formatter. */
+function calendarDate(instant, formatter) {
+  const parts = formatter.formatToParts(instant);
+  const { year, month, day } = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${year}-${month}-${day}`;
+}
+
+/** Preview a preset's local dates while waiting for the server's readings. */
+function presetDates(period, timeZone, now = new Date()) {
+  if (period === "all") return ["", ""];
+
+  let formatter;
+  try {
+    formatter = new Intl.DateTimeFormat("en", {
+      timeZone, calendar: "iso8601", numberingSystem: "latn",
+      year: "numeric", month: "2-digit", day: "2-digit",
+    });
+  } catch (error) {
+    if (error instanceof RangeError) return ["", ""];
+    throw error;
+  }
+  const today = calendarDate(now, formatter);
+  const days = rollingPeriodDays[period];
+  if (days) {
+    const start = new Date(now.getTime() - days * millisecondsPerDay);
+    return [calendarDate(start, formatter), today];
+  }
+
+  // Use UTC for arithmetic on the calendar date, independently of the browser's zone.
+  const start = new Date(`${today}T00:00:00Z`);
+  if (period === "yesterday") {
+    start.setUTCDate(start.getUTCDate() - 1);
+  } else if (period === "week") {
+    const daysSinceMonday = (start.getUTCDay() + 6) % 7;
+    start.setUTCDate(start.getUTCDate() - daysSinceMonday);
+  } else if (period === "month") {
+    start.setUTCDate(1);
+  } else if (period === "year") {
+    start.setUTCMonth(0, 1);
+  }
+  const firstDay = start.toISOString().slice(0, 10);
+  return [firstDay, period === "yesterday" ? firstDay : today];
+}
+
 /** Return a finite reading in the table's unit, including unitless counts. */
 function convertedReading(state, conversion) {
   const ratio = conversion ? conversion.ratios[state?.attributes.unit_of_measurement] : 1;
@@ -185,7 +254,7 @@ function nameSortKey(name, prefixes) {
   return name.slice(originalParts[start].index);
 }
 
-/** Display the group's devices, live readings, and recorded energy in sortable tables. */
+/** Display the group's devices, live readings, and recorded energy with sorting and filters. */
 class ElectricGroupsMembersPanel extends HTMLElement {
   #main;
   #title;
@@ -195,20 +264,25 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #request;
   #unsubscribe;
   #readings = [];
-  #memberDetection = [];
+  #memberTables = [];
   #countEntityId;
   #activeFilter;
   #noActiveMembers;
+  #energyFilter;
+  #noMatchingMembers;
   #displayedStates;
   #unitConversions;
   #autoRefresh;
   #energyPeriod;
+  #dateInputs;
+  #customDates;
   #periodControls;
   #periodStatus;
   #periodRetry;
   #periodTimer;
   #limitEnergyDecimals;
   #onlyActive;
+  #onlyPositiveEnergy;
   #sortBy;
   #ignoreNamePrefixes;
 
@@ -275,6 +349,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         .group-symbol[data-group-type="sum"] { --symbol-x: 48; }
         .group-symbol[data-group-type="difference"] { --symbol-x: 296; }
         ha-card { display: block; margin-block-start: 1rem; overflow: hidden; }
+        ha-card[hidden] { display: none; }
         ha-card:not(:defined) {
           background: var(--ha-card-background, var(--card-background-color, transparent));
           border: 1px solid var(--ha-card-border-color, var(--divider-color, transparent));
@@ -340,7 +415,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           min-inline-size: 0;
           max-inline-size: 100%;
         }
-        .sort-by select, .energy-period select {
+        .sort-by select, .energy-period select, .energy-period input[type="date"] {
           max-inline-size: 100%;
           padding: .4rem .5rem;
           border: 1px solid var(--divider-color, var(--secondary-text-color));
@@ -520,7 +595,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#request.energy = undefined;
     clearTimeout(this.#periodTimer);
     this.#readings = [];
-    this.#memberDetection = [];
+    this.#memberTables = [];
     this.#countEntityId = undefined;
     this.#activeFilter = undefined;
     this.#noActiveMembers = undefined;
@@ -541,7 +616,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Render readings and member counts in order while keeping the controls mounted. */
+  /** Render readings and filterable member tables while keeping the controls mounted. */
   #showMembers(request) {
     const { text } = request;
     const {
@@ -559,7 +634,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#syncPeriodEnergy(request);
     this.#tables.replaceChildren();
     this.#readings = [];
-    this.#memberDetection = [];
+    this.#memberTables = [];
     this.#noActiveMembers = undefined;
     this.#countEntityId = groupEntities?.active_devices;
     this.#unitConversions = unitConversions;
@@ -602,7 +677,6 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
     const sections = members.map((device) => ({
       id: device.id, device, sensors: byDevice.get(device.id),
-      showDetection: Boolean(this.#countEntityId),
     }));
     for (const sensor of standalone) {
       sections.push({ id: sensor.entity_id, sensors: [sensor] });
@@ -615,9 +689,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       text.members,
       ordered.filter(({ device }) => device),
       text,
-      standalone.length ? undefined : text.empty,
+      { emptyText: standalone.length ? undefined : text.empty, filterMembers: true },
     );
-    if (this.#memberDetection.length) {
+    if (members.length && this.#countEntityId) {
       this.#noActiveMembers = membersTable.createTBody();
       this.#noActiveMembers.hidden = true;
       const cell = this.#noActiveMembers.insertRow().insertCell();
@@ -627,7 +701,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const orderedStandalone = ordered.flatMap(({ device, sensors }) => device ? [] : sensors);
     const active = orderedStandalone.filter(({ role }) => role !== "inactive");
     const inactive = orderedStandalone.filter(({ role }) => role === "inactive");
-    if (active.length) this.#appendSources(text.sensors, [{ sensors: active }], text);
+    if (active.length) {
+      this.#appendSources(text.sensors, [{ sensors: active }], text, { filterMembers: true });
+    }
     if (inactive.length) {
       this.#appendSources(text.inactiveSensors, [{ sensors: inactive }], text);
     }
@@ -700,7 +776,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       this.#activeFilter, text.onlyActive, "only_active_devices", this.#onlyActive,
       (checked) => {
         this.#onlyActive = checked;
-        this.#updateMemberDetection(this.#displayedStates);
+        this.#updateMemberTables(this.#displayedStates);
       },
       false,
     );
@@ -708,7 +784,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#main.append(switches);
   }
 
-  /** Add the period selector and the status for its recorded energy readings. */
+  /** Add the presets, date pickers, consumption filter, and period status messages. */
   #appendEnergyPeriod(text) {
     const controls = document.createElement("div");
     controls.className = "energy-period-controls";
@@ -722,17 +798,54 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       select.add(new Option(name, value));
     }
     select.value = this.#energyPeriod;
-    select.addEventListener("change", () => {
-      this.#energyPeriod = select.value;
-      this.#savePreference("energy_period", select.value);
-      this.#syncPeriodEnergy(this.#request, true);
-      if (select.value === "all" && this.#sortBy === "energy") {
-        this.#resortMembers();
-      } else {
-        this.#updateReadings();
-      }
-    });
     label.append(text.energyPeriod, select);
+    controls.append(label);
+
+    const startInput = this.#appendDatePicker(controls, text.startDate, "start_date");
+    const endInput = this.#appendDatePicker(controls, text.endDate, "end_date");
+    this.#dateInputs = [startInput, endInput];
+    const savedStart = this.#readPreference("energy_start_date");
+    const savedEnd = this.#readPreference("energy_end_date");
+    if (savedStart !== null || savedEnd !== null) {
+      this.#customDates ??= [savedStart ?? "", savedEnd ?? ""];
+    }
+    if (this.#energyPeriod === "custom") {
+      this.#showDates(this.#customDates ?? ["", ""]);
+      this.#customDates = [startInput.value, endInput.value];
+    } else {
+      this.#showPresetDates();
+    }
+    select.addEventListener("change", () => {
+      if (select.value === "custom") {
+        if (this.#customDates) {
+          this.#showDates(this.#customDates);
+        } else if (this.#energyPeriod === "all") {
+          this.#showPresetDates("today");
+        }
+      }
+      this.#setEnergyPeriod(select.value);
+    });
+    for (const input of this.#dateInputs) {
+      input.addEventListener("change", () => {
+        select.value = "custom";
+        this.#setEnergyPeriod("custom");
+      });
+    }
+
+    this.#energyFilter = document.createElement("div");
+    this.#onlyPositiveEnergy = this.#appendSwitch(
+      this.#energyFilter, text.onlyPositiveEnergy, "only_positive_energy", this.#onlyPositiveEnergy,
+      (checked) => {
+        this.#onlyPositiveEnergy = checked;
+        this.#updateMemberTables(this.#displayedStates);
+      },
+      false,
+    );
+    this.#noMatchingMembers = document.createElement("span");
+    this.#noMatchingMembers.className = "energy-period-status";
+    this.#noMatchingMembers.setAttribute("role", "status");
+    this.#noMatchingMembers.textContent = text.noMatchingMembers;
+    this.#noMatchingMembers.hidden = true;
 
     this.#periodStatus = document.createElement("span");
     this.#periodStatus.className = "energy-period-status";
@@ -741,12 +854,57 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#periodRetry.type = "button";
     this.#periodRetry.textContent = text.retry;
     this.#periodRetry.addEventListener("click", () => this.#refreshPeriodEnergy(this.#request));
-    controls.append(label, this.#periodStatus, this.#periodRetry);
+    controls.append(this.#energyFilter, this.#periodStatus, this.#periodRetry,
+      this.#noMatchingMembers);
     this.#periodControls = controls;
     this.#main.append(controls);
   }
 
-  /** Load a fresh energy snapshot when the period or the displayed meters change. */
+  /** Append a labeled native date input and return it for period selection. */
+  #appendDatePicker(controls, text, name) {
+    const label = document.createElement("label");
+    label.className = "energy-period";
+    const input = document.createElement("input");
+    input.type = "date";
+    input.name = name;
+    input.max = "9999-12-31";
+    label.append(text, input);
+    controls.append(label);
+    return input;
+  }
+
+  /** Display both date boundaries in the pickers. */
+  #showDates(dates) {
+    const [startInput, endInput] = this.#dateInputs;
+    [startInput.value, endInput.value] = dates;
+  }
+
+  /** Preview a preset's dates using Home Assistant's configured time zone. */
+  #showPresetDates(period = this.#energyPeriod) {
+    this.#showDates(presetDates(period, this.#hass.config?.time_zone ?? "UTC"));
+  }
+
+  /** Apply a period selection and remember the dates when the user sets a custom range. */
+  #setEnergyPeriod(period) {
+    this.#energyPeriod = period;
+    if (period === "custom") {
+      const [startInput, endInput] = this.#dateInputs;
+      this.#customDates = [startInput.value, endInput.value];
+      this.#savePreference("energy_start_date", startInput.value);
+      this.#savePreference("energy_end_date", endInput.value);
+    } else {
+      this.#showPresetDates();
+    }
+    this.#savePreference("energy_period", period);
+    this.#syncPeriodEnergy(this.#request, true);
+    if (period === "all" && this.#sortBy === "energy") {
+      this.#resortMembers();
+    } else {
+      this.#updateReadings();
+    }
+  }
+
+  /** Sync the energy filter and snapshot with the period and displayed meters. */
   #syncPeriodEnergy(request, resort = false) {
     const { group_entities: groupEntities, sensors } = request.displayedGroup;
     const energyIds = sensors.filter(({ measurement }) => measurement === "energy")
@@ -755,14 +913,29 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#periodControls.hidden = !energyIds.length;
     const previous = request.energy;
     const period = this.#energyPeriod;
-    if (!energyIds.length || period === "all") {
+    const query = { period };
+    request.dateError = undefined;
+    if (period === "custom") {
+      const [startDate, endDate] = this.#customDates;
+      if (!isoDatePattern.test(startDate) || !isoDatePattern.test(endDate)) {
+        request.dateError = request.text.datesRequired;
+      } else if (startDate > endDate) {
+        request.dateError = request.text.datesReversed;
+      }
+      query.start_date = startDate;
+      query.end_date = endDate;
+    }
+    this.#energyFilter.hidden = !energyIds.length || period === "all";
+    if (this.#energyFilter.hidden || request.dateError) {
       clearTimeout(this.#periodTimer);
       request.energy = undefined;
       this.#updatePeriodStatus(request);
       return;
     }
     const meters = [...new Set(energyIds)].sort();
-    const cached = previous?.period === period ? previous : undefined;
+    const oldQuery = previous?.query;
+    const cached = oldQuery?.period === period && oldQuery.start_date === query.start_date
+      && oldQuery.end_date === query.end_date ? previous : undefined;
     if (cached?.meters.length === meters.length
         && meters.every((id, index) => id === cached.meters[index])) return;
     const values = new Map();
@@ -770,14 +943,14 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       if (cached?.values.has(id)) values.set(id, cached.values.get(id));
     }
     request.energy = {
-      period, meters,
+      query, meters,
       resort: resort || cached?.resort || request.memberOrder === undefined,
-      values,
+      values, dates: cached?.dates,
     };
     this.#refreshPeriodEnergy(request);
   }
 
-  /** Fetch energy for the displayed meters and refresh it while live updates are enabled. */
+  /** Fetch and apply energy readings with their dates from a single server response. */
   async #refreshPeriodEnergy(request) {
     const energy = request?.energy;
     if (this.#request !== request || !energy || energy.pending) return;
@@ -787,29 +960,41 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     energy.error = false;
     this.#updatePeriodStatus(request);
 
-    let values;
+    let snapshot;
     try {
-      values = await this.#hass.callWS({
+      snapshot = await this.#hass.callWS({
         type: "electric_groups/period_energy",
         group_id: this.#groupId,
         entity_ids: energy.meters,
-        period: energy.period,
+        include_dates: true,
+        ...energy.query,
       });
     } catch {
-      values = undefined;
+      snapshot = undefined;
     }
     if (this.#request !== request || request.energy !== energy || energy.pending !== pending) {
       return;
     }
 
     energy.pending = undefined;
-    energy.error = values === undefined;
+    energy.error = snapshot === undefined;
     const resort = !energy.error && energy.resort && this.#sortBy === "energy";
-    if (!energy.error) {
+    if (snapshot !== undefined) {
+      const { readings, start_date: start, end_date: end } = snapshot;
+      const datesChanged = start !== energy.dates?.[0] || end !== energy.dates?.[1];
       const keepLoaded = pending.initialLoad && !this.#autoRefresh;
+      if (keepLoaded && energy.values.size && datesChanged) {
+        // Keep the paused readings together with the dates they were fetched for.
+        this.#updatePeriodStatus(request);
+        return;
+      }
       for (const id of energy.meters) {
         // A missing value in the response still represents a completed query.
-        if (!keepLoaded || !energy.values.has(id)) energy.values.set(id, values[id]);
+        if (!keepLoaded || !energy.values.has(id)) energy.values.set(id, readings[id]);
+      }
+      if (datesChanged) {
+        energy.dates = [start, end];
+        if (energy.query.period !== "custom") this.#showDates(energy.dates);
       }
       energy.resort = false;
     }
@@ -824,10 +1009,10 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Announce any meters' first load or offer a retry after a failed energy query. */
-  #updatePeriodStatus({ energy, text }) {
-    this.#periodStatus.textContent = energy?.error ? text.energyError
-      : energy?.pending?.initialLoad ? text.energyLoading : "";
+  /** Announce invalid dates, a first load, or a retry after a failed query. */
+  #updatePeriodStatus({ energy, text, dateError }) {
+    this.#periodStatus.textContent = dateError ?? (energy?.error ? text.energyError
+      : energy?.pending?.initialLoad ? text.energyLoading : "");
     this.#periodRetry.hidden = !energy?.error;
   }
 
@@ -913,7 +1098,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         section,
         name,
         key: nameSortKey(name, prefixes),
-        value: byName ? undefined : this.#sortReading(section.sensors),
+        value: byName ? undefined : this.#sumReadings(section.sensors, this.#sortBy),
       };
     });
     ranked.sort((a, b) => {
@@ -926,12 +1111,12 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return ranked.map(({ section }) => section);
   }
 
-  /** Sum available readings of the selected measurement that contribute to the group. */
-  #sortReading(sensors) {
-    const conversion = this.#unitConversions?.[this.#sortBy];
+  /** Sum available readings for a measurement, using the sensors that contribute to the group. */
+  #sumReadings(sensors, kind) {
+    const conversion = this.#unitConversions?.[kind];
     let total;
     for (const { entity_id: entityId, measurement, role } of sensors) {
-      if (measurement !== this.#sortBy || role === "inactive") continue;
+      if (measurement !== kind || role === "inactive") continue;
       const value = this.#readingValue(entityId, measurement, conversion);
       if (Number.isFinite(value)) total = (total ?? 0) + value;
     }
@@ -1026,8 +1211,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return table;
   }
 
-  /** Render member detection details and sensor readings, returning the new table. */
-  #appendSources(title, sections, text, emptyText) {
+  /** Render readings and register rows for filtering when this is a member table. */
+  #appendSources(title, sections, text, { emptyText, filterMembers = false } = {}) {
     if (!sections.length && !emptyText) return;
 
     const showEntityNames = sections.some(({ device }) => !device);
@@ -1039,7 +1224,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       cell.colSpan = columns.length;
       cell.textContent = emptyText;
     }
-    for (const { device, sensors, showDetection } of sections) {
+    const rows = [];
+    for (const { device, sensors } of sections) {
       const body = table.createTBody();
       body.className = device ? "device-sensors" : "standalone-sensors";
       if (device) {
@@ -1047,7 +1233,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         label.scope = "rowgroup";
         label.colSpan = columns.length;
         const link = this.#deviceLink(device);
-        if (showDetection) {
+        const member = { element: body, deviceId: device.id, sensors };
+        if (filterMembers && this.#countEntityId) {
           const heading = document.createElement("div");
           heading.className = "device-heading";
           const countLabel = document.createElement("span");
@@ -1058,16 +1245,21 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           issueLabel.className = "sensor-issue";
           issueLabel.setAttribute("role", "status");
           label.append(heading, issueLabel);
-          this.#memberDetection.push({ deviceId: device.id, body, countLabel, issueLabel, text });
+          member.countLabel = countLabel;
+          member.issueLabel = issueLabel;
         } else {
           label.append(link);
         }
         body.insertRow().append(label);
+        if (filterMembers) rows.push(member);
       }
       for (const sensor of sensors) {
-        this.#appendSensor(body.insertRow(), sensor, text, showEntityNames);
+        const row = body.insertRow();
+        this.#appendSensor(row, sensor, text, showEntityNames);
+        if (filterMembers && !device) rows.push({ element: row, sensors: [sensor] });
       }
     }
+    if (filterMembers) this.#memberTables.push({ card: table.closest("ha-card"), rows });
     return table;
   }
 
@@ -1153,7 +1345,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#readings.push({ cell, entityId, measurement, conversion, unavailable });
   }
 
-  /** Read the period total or live state, returning null when the period lacks a baseline. */
+  /** Read the period total or live state, returning null when statistics cannot give a change. */
   #readingValue(entityId, measurement, conversion) {
     if (measurement === "energy" && this.#energyPeriod !== "all") {
       return this.#request?.energy?.values.get(entityId);
@@ -1161,7 +1353,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return convertedReading(this.#displayedStates?.[entityId], conversion);
   }
 
-  /** Update the live snapshot and format the displayed live and recorded readings. */
+  /** Update the readings and reapply member filters to the displayed snapshot. */
   #updateReadings(states, previousStates) {
     if (states) this.#displayedStates = states;
     const energy = this.#request?.energy;
@@ -1192,35 +1384,50 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         attributes: conversion ? { unit_of_measurement: conversion.unit } : {},
       });
     }
-    this.#updateMemberDetection(this.#displayedStates, previousStates);
+    this.#updateMemberTables(this.#displayedStates, previousStates);
   }
 
-  /** Update counts, detection notices, and filtering from the displayed sensor snapshot. */
-  #updateMemberDetection(states, previousStates) {
-    if (!this.#activeFilter) return;
+  /** Update member counts and apply the on/off and period consumption filters. */
+  #updateMemberTables(states, previousStates) {
+    if (!this.#activeFilter || !this.#request) return;
+    const { energy, text } = this.#request;
     const entityId = this.#countEntityId;
     const state = states?.[entityId];
     if (previousStates && previousStates[entityId] === state) return;
     const counts = state?.attributes.active_device_counts;
     const issues = state?.attributes.device_detection_issues;
-    this.#activeFilter.hidden = !counts || !this.#memberDetection.length;
-    const filter = this.#onlyActive && !this.#activeFilter.hidden;
+    this.#activeFilter.hidden = !counts || !this.#noActiveMembers;
+    const activeOnly = this.#onlyActive && !this.#activeFilter.hidden;
+    const positiveOnly = this.#onlyPositiveEnergy && !this.#energyFilter.hidden;
     let hasActiveMembers = false;
-    for (const { deviceId, body, countLabel, issueLabel, text } of this.#memberDetection) {
-      const count = counts?.[deviceId] ?? 0;
-      const active = count > 0;
-      const issue = text.detectionIssues[issues?.[deviceId]] ?? "";
-      countLabel.textContent = text.activeCount.replace("{count}", String(count));
-      countLabel.hidden = !counts || (!active && Boolean(issue));
-      countLabel.toggleAttribute("data-active", active);
-      issueLabel.textContent = issue;
-      issueLabel.hidden = !issue;
-      body.hidden = filter && !active;
-      hasActiveMembers ||= active;
+    let hasVisibleMembers = false;
+    for (const { card, rows } of this.#memberTables) {
+      let hasVisibleRows = false;
+      for (const { element, deviceId, sensors, countLabel, issueLabel } of rows) {
+        const count = counts?.[deviceId] ?? 0;
+        const active = count > 0;
+        if (countLabel) {
+          const issue = text.detectionIssues[issues?.[deviceId]] ?? "";
+          countLabel.textContent = text.activeCount.replace("{count}", String(count));
+          countLabel.hidden = !counts || (!active && Boolean(issue));
+          countLabel.toggleAttribute("data-active", active);
+          issueLabel.textContent = issue;
+          issueLabel.hidden = !issue;
+          hasActiveMembers ||= active;
+        }
+        const visible = (!activeOnly || !deviceId || active)
+          && (!positiveOnly || this.#sumReadings(sensors, "energy") > 0);
+        element.hidden = !visible;
+        hasVisibleRows ||= visible;
+      }
+      card.hidden = positiveOnly && !hasVisibleRows;
+      hasVisibleMembers ||= hasVisibleRows;
     }
     if (this.#noActiveMembers) {
-      this.#noActiveMembers.hidden = !filter || hasActiveMembers;
+      this.#noActiveMembers.hidden = positiveOnly || !activeOnly || hasActiveMembers;
     }
+    this.#noMatchingMembers.hidden = !positiveOnly || hasVisibleMembers || !energy
+      || energy.error || energy.values.size < energy.meters.length;
   }
 }
 
