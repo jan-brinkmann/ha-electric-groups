@@ -2337,6 +2337,14 @@ async def test_existing_sum_group_gets_availability_switch(
     assert_value(hass, deviation_id, -15)
 
     set_energy(hass, "sensor.plug_energy", STATE_UNAVAILABLE)
+    set_energy(hass, "sensor.plug_energy", 5.999)
+    set_energy(hass, "sensor.light_energy", 12)
+    assert_unavailable(hass, energy_id)
+    set_energy(hass, "sensor.plug_energy", 5.999)
+    assert_value(hass, energy_id, 3)
+    assert_value(hass, deviation_id, -15)
+
+    set_energy(hass, "sensor.plug_energy", STATE_UNAVAILABLE)
     set_power(hass, "sensor.plug_power", STATE_UNAVAILABLE)
     set_energy(hass, "sensor.light_energy", 13)
     await hass.services.async_call(
@@ -2345,6 +2353,259 @@ async def test_existing_sum_group_gets_availability_switch(
     assert_value(hass, energy_id, 4)
     assert_value(hass, power_id, 100)
     assert_unavailable(hass, deviation_id)
+
+
+@pytest.mark.parametrize("group_type", [GROUP_SUM, GROUP_DIFFERENCE])
+@pytest.mark.parametrize(
+    "meter_reset", [False, True], ids=["stale-report", "meter-reset"]
+)
+async def test_partial_group_checks_apparent_meter_reset_on_reconnect(
+    recorder_mock: Recorder, hass: HomeAssistant, group_type: str, meter_reset: bool
+) -> None:
+    """Keep accumulating energy while a returning meter needs confirmation."""
+    entry = await create_integration(hass)
+    base = "sensor.main_energy"
+    member = "sensor.garden_energy"
+    base_device = register_meter_device(hass, "Main", "main_energy")
+    set_energy(hass, base, 1200)
+    set_energy(hass, member, 450)
+    selection = {CONF_NAME: "Home", CONF_ENERGY_ENTITIES: [member]}
+    if group_type == GROUP_DIFFERENCE:
+        selection[CONF_BASE_DEVICE] = base_device
+    else:
+        selection[CONF_ENERGY_ENTITIES] = [base, member]
+    result = await submit_group(hass, entry, group_type, selection)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": "switch.home_require_all_entities"},
+        blocking=True,
+    )
+    energy_id = "sensor.home_energy"
+    deviation_id = "sensor.home_deviation"
+    status_id = "sensor.home_energy_source_status"
+    await enable_entity(hass, deviation_id)
+    weight = 1 if group_type == GROUP_SUM else -1
+    deviation = -(1200 + weight * 450)
+    assert_value(hass, deviation_id, deviation)
+
+    set_energy(hass, member, STATE_UNAVAILABLE)
+    set_energy(hass, base, 1202)
+    assert_value(hass, energy_id, 2)
+    assert_unavailable(hass, deviation_id)
+
+    unconfirmed_reading = 0 if meter_reset else 449.0006
+    set_energy(hass, member, unconfirmed_reading)
+    assert_unavailable(hass, deviation_id)
+    assert_value(hass, energy_id, 2)
+    status = hass.states.get(status_id)
+    assert status is not None and status.state == "partial"
+    assert status.attributes["available_sources"] == 1
+    assert status.attributes["pending_reports"] == [member]
+
+    if meter_reset:
+        set_energy(hass, member, unconfirmed_reading)
+    else:
+        set_energy(hass, member, 449000.6, UnitOfEnergy.WATT_HOUR)
+    set_energy(hass, base, 1203)
+    assert_value(hass, energy_id, 3)
+    assert_unavailable(hass, deviation_id)
+    if meter_reset:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        set_energy(hass, member, 1)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    else:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    if not meter_reset:
+        assert_value(hass, energy_id, 3)
+        assert_unavailable(hass, deviation_id)
+        set_energy(hass, member, 451)
+        set_energy(hass, base, 1203)
+    assert_value(hass, energy_id, 3 + weight)
+    assert_value(hass, deviation_id, deviation + (weight * 450 if meter_reset else 0))
+    status = hass.states.get(status_id)
+    assert status is not None and status.state == "complete"
+    assert "pending_reports" not in status.attributes
+
+
+@pytest.mark.parametrize("group_type", [GROUP_SUM, GROUP_DIFFERENCE])
+@pytest.mark.parametrize("require_all", [False, True], ids=["partial", "strict"])
+@pytest.mark.parametrize(
+    "lower_readings", [(4.4994, 4.4995), (0.25, 0, 0)], ids=["small-dip", "zero"]
+)
+async def test_group_ignores_delayed_energy_dip_after_reconnect(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    group_type: str,
+    require_all: bool,
+    lower_readings: tuple[float, ...],
+) -> None:
+    """Keep the original counter baseline when a recovered meter dips later."""
+    entry = await create_integration(hass)
+    base, member = "sensor.main_energy", "sensor.garden_energy"
+    base_device = register_meter_device(hass, "Main", "main_energy")
+    set_energy(hass, base, 12)
+    set_energy(hass, member, 4.5)
+    selection = {CONF_NAME: "Home", CONF_ENERGY_ENTITIES: [member]}
+    if group_type == GROUP_DIFFERENCE:
+        selection[CONF_BASE_DEVICE] = base_device
+    else:
+        selection[CONF_ENERGY_ENTITIES] = [base, member]
+    result = await submit_group(hass, entry, group_type, selection)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    if not require_all:
+        await hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": "switch.home_require_all_entities"},
+            blocking=True,
+        )
+    energy_id, deviation_id = "sensor.home_energy", "sensor.home_deviation"
+    await enable_entity(hass, deviation_id)
+    weight = 1 if group_type == GROUP_SUM else -1
+    deviation = -(12 + weight * 4.5)
+
+    offline_at = dt_util.utcnow()
+    set_energy(hass, member, STATE_UNAVAILABLE)
+    assert_unavailable(hass, deviation_id)
+    freezer.move_to(offline_at + timedelta(seconds=12))
+    set_energy(hass, member, 4.5)
+    set_energy(hass, member, 4.5)
+    set_energy(hass, base, 12)
+    assert_value(hass, energy_id, 0)
+    assert_value(hass, deviation_id, deviation)
+
+    freezer.move_to(offline_at + timedelta(seconds=97))
+    for lower_reading in lower_readings:
+        set_energy(hass, member, lower_reading)
+    set_energy(hass, base, 12.5)
+    if lower_readings[-1] == 0:
+        assert_unavailable(hass, deviation_id)
+        if require_all:
+            assert_unavailable(hass, energy_id)
+        else:
+            assert_value(hass, energy_id, 0.5)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert_unavailable(hass, deviation_id)
+    else:
+        assert_value(hass, energy_id, 0.5)
+        assert_value(hass, deviation_id, deviation)
+
+    set_energy(hass, member, 4.625)
+    set_energy(hass, base, 12.5)
+    assert_value(hass, energy_id, 0.5 + weight * 0.125)
+    assert_value(hass, deviation_id, deviation)
+
+
+@pytest.mark.parametrize(
+    ("was_offline", "legacy_checkpoint"),
+    [(False, False), (False, True), (True, False)],
+    ids=["online", "legacy-checkpoint", "after-outage"],
+)
+async def test_strict_group_recognizes_meter_reset_reported_while_unloaded(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    was_offline: bool,
+    legacy_checkpoint: bool,
+) -> None:
+    """Restore a confirmed reset and honor any outstanding outage reports."""
+    entry = await create_sum_group_with_meter(hass)
+    meter = "sensor.meter_energy"
+    energy_id, deviation_id = "sensor.office_energy", "sensor.office_deviation"
+    await enable_entity(hass, deviation_id)
+
+    if was_offline:
+        set_energy(hass, meter, STATE_UNAVAILABLE)
+    set_energy(hass, meter, 0)
+    assert_unavailable(hass, energy_id)
+    assert_unavailable(hass, deviation_id)
+    storage = entry.runtime_data
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    if legacy_checkpoint:
+        (checkpoint,) = storage.states.values()
+        checkpoint.pop("pending_outage_reports", None)
+        await storage.async_save()
+    set_energy(hass, meter, 1)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    if was_offline:
+        assert_unavailable(hass, energy_id)
+        assert_unavailable(hass, deviation_id)
+        set_energy(hass, meter, 1)
+    assert_value(hass, energy_id, 1)
+    assert_value(hass, deviation_id, 0)
+
+
+@pytest.mark.parametrize("legacy_checkpoint", [False, True], ids=["live", "legacy"])
+async def test_partial_group_clears_suspected_reset_after_rebound(
+    recorder_mock: Recorder, hass: HomeAssistant, legacy_checkpoint: bool
+) -> None:
+    """Restore source coverage when a meter rebounds within the dip tolerance."""
+    entry = await create_sum_group_with_meter(hass)
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": "switch.office_require_all_entities"},
+        blocking=True,
+    )
+    meter = "sensor.meter_energy"
+    energy_id, deviation_id = "sensor.office_energy", "sensor.office_deviation"
+    await enable_entity(hass, deviation_id)
+
+    set_energy(hass, meter, 0)
+    assert_unavailable(hass, deviation_id)
+    if legacy_checkpoint:
+        storage = entry.runtime_data
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        (checkpoint,) = storage.states.values()
+        checkpoint.pop("pending_outage_reports", None)
+        # Older code kept the rebound in the checkpoint as a pending reset.
+        (candidate,) = checkpoint["pending_reset_readings"].values()
+        candidate["value"] = 99
+        await storage.async_save()
+        set_energy(hass, meter, 99)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert_value(hass, deviation_id, -100)
+    for reading in (99, 99.5):
+        set_energy(hass, meter, reading)
+        assert_value(hass, energy_id, 0)
+        assert_value(hass, deviation_id, -100)
+
+    status = hass.states.get("sensor.office_energy_source_status")
+    assert status is not None and status.state == "complete"
+    assert status.attributes["available_sources"] == 1
+    assert "pending_reports" not in status.attributes
+    set_energy(hass, meter, 101)
+    assert_value(hass, energy_id, 1)
+    assert_value(hass, deviation_id, -100)
+
+
+async def test_partial_group_reports_no_readings_when_sole_meter_is_pending(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Show zero usable readings while the only meter awaits confirmation."""
+    await create_sum_group_with_meter(hass)
+    await hass.services.async_call(
+        "switch",
+        "turn_off",
+        {"entity_id": "switch.office_require_all_entities"},
+        blocking=True,
+    )
+    meter = "sensor.meter_energy"
+    set_energy(hass, meter, STATE_UNAVAILABLE)
+    set_energy(hass, meter, 0)
+    assert_value(hass, "sensor.office_energy", 0)
+    status = hass.states.get("sensor.office_energy_source_status")
+    assert status is not None and status.state == "no_readings"
+    assert status.attributes["available_sources"] == 0
+    assert status.attributes["pending_reports"] == [meter]
 
 
 @pytest.mark.parametrize(
@@ -2964,10 +3225,12 @@ async def test_difference_outage_reload_and_reconfigure(
     assert_value(hass, entity_id, 1)
     assert_value(hass, deviation_id, 24)
 
-    # Keep the increment before the reset and the reading after it.
+    # Keep the increment before the reset and the confirmed reading after it.
     set_energy(hass, "sensor.another", 31)
-    set_energy(hass, "sensor.another", 2)
+    set_energy(hass, "sensor.another", 0)
     assert_value(hass, entity_id, 1)
+    assert_unavailable(hass, deviation_id)
+    set_energy(hass, "sensor.another", 2)
     set_energy(hass, "sensor.upstream", 14)
     assert_value(hass, entity_id, -2)
 

@@ -91,7 +91,7 @@ Turn on **Ignore name prefixes** to sort `MQTT Bathroom` under B (for Bathroom).
 
 The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Home Assistant reads changes to this file the next time it starts. An empty or missing file gives you an empty default list. You can enter your own prefixes or save an empty list in the configuration dialog.
 
-The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and as **Deviation (current)** in the members overview. It shows the group's current energy reading minus the current meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is unavailable when the group energy value or any required meter reading is missing.
+The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and as **Deviation (current)** in the members overview. It shows the group's current energy reading minus the latest confirmed meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is available when group energy and a confirmed reading from every energy meter are available.
 
 Importing or rebuilding energy history also calculates historical deviations from the selected sources' readings at the same interval end. Five-minute deviations require a five-minute reading from each source. Intervals with missing readings have gaps. Recorder stores the results even if the diagnostic sensor is still disabled, provided Recorder includes the entity. A confirmed rebuild can replace existing deviation history.
 
@@ -143,7 +143,9 @@ Devices can become temporarily unavailable if a cloud service goes down or a wir
 On each group's device page, look under **Configuration** for **Require all entities**. The setting is saved per group. The energy and power sensors each check their own sources.
 
 - **On (default for new groups).** If an energy or power entity is unavailable, the corresponding group sensor is also shown as unavailable. After an outage, the energy sensor waits until all energy entities are available again and each has then reported a reading. A repeated report with the same meter value counts.
-- **Off.** The group uses the available readings. When an energy meter reports again after an outage, the group tracks changes from its last valid reading. A sum group shows 0 W if all selected power sensors are unavailable. A difference group needs at least one available base power reading to show power.
+- **Off.** The group uses the available readings. When an energy meter reports again after an outage, the group tracks changes from its last confirmed reading. The other meters continue to contribute while a meter is awaiting confirmation. A sum group shows 0 W if all selected power sensors are unavailable. A difference group needs at least one available base power reading to show power.
+
+For `total_increasing` meters, the integration keeps the last confirmed reading during dips of up to ten percent. A larger dip without a reported reset requires a rising reading that is still more than ten percent below the last confirmed reading. The deviation sensor shows as unavailable while confirmation is pending. With the switch on, the group energy sensor also shows as unavailable.
 
 After an outage, the integration fills the gap by linearly interpolating between the group's last valid energy reading before the outage and its first valid reading after it. When the integration loads, it also fills previously recorded gaps if Recorder still has both readings. The interpolated values appear in the sensor's history and in the Energy Dashboard. Reopen an existing History view to see the backfilled values.
 
@@ -154,11 +156,11 @@ Under **Diagnostic** on the group device page, **Energy source status** and **Po
 | Status | Measurement | Require all entities | Meaning |
 | --- | --- | --- | --- |
 | All sources available | Energy and power | On or off | Every configured source has a valid reading. The group sensor is available. |
-| Measurement from some sources | Energy and power | Off | Only some sources have valid readings. The group calculates its value from the available sources. A difference group needs at least one valid base power reading to show power. |
+| Measurement from some sources | Energy and power | Off | Only some sources contribute to the group value. The details show missing readings and pending confirmations. A difference group has at least one valid base power reading when it shows power. |
 | Required sources missing | Energy and power | On | Only some sources have valid readings. The group sensor is unavailable because the group requires readings from every source. |
-| No readings available | Energy and power | On or off | The group has at least one configured source for this measurement, and none currently has a valid reading. With the switch off, the accumulated energy reading can remain available and a sum group shows 0 W. |
+| No readings available | Energy and power | On or off | The group has at least one configured source for this measurement, and none currently has a usable reading. The details show any pending confirmations. With the switch off, the accumulated energy reading can remain available and a sum group shows 0 W. |
 | No sources configured | Energy and power | On or off | The group has no sources configured for this measurement. |
-| Waiting for new meter readings | Energy | On | All energy sources are available again after an outage. The group is still waiting for at least one fresh meter report before it shows an energy reading again. |
+| Waiting for new meter readings | Energy | On | All energy sources are available. The group is waiting for meter reports to resume after an outage or to confirm a possible reset. |
 | Importing energy history | Energy | On or off | The group is importing consumption data from Recorder. The group energy sensor is unavailable during the import. |
 | No base power reading available | Power in a difference group | On or off | None of the base device's power sources has a valid reading. Group power is unavailable even with the switch off. |
 | Measurement sensor inactive | Energy and power | On or off | Sources are configured and the corresponding group sensor is inactive, for example when its entity is disabled in Home Assistant. |
