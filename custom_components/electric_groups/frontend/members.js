@@ -60,7 +60,7 @@ const messages = {
     sortAgain: "Sort again",
     ignoreNamePrefixes: "Ignore name prefixes",
     energyNote: "Group energy is calculated from changes in the meter readings.",
-    deviationNote: "Deviation subtracts the current meter readings, combined according to their roles, from the group's current energy reading. It uses unrounded readings.",
+    deviationNote: "Deviation subtracts the latest confirmed meter readings, combined according to their roles, from the group's current energy reading. It uses unrounded readings.",
     measurements: {
       energy: "Energy", power: "Power", deviation: "Deviation (current)",
       active_devices: "Active devices",
@@ -125,7 +125,7 @@ const messages = {
     sortAgain: "Erneut sortieren",
     ignoreNamePrefixes: "Namenspräfixe ignorieren",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
-    deviationNote: "Die Abweichung zieht die nach Rolle verrechneten aktuellen Zählerstände vom aktuellen Energiewert der Gruppe ab. Die Berechnung verwendet ungerundete Werte.",
+    deviationNote: "Die Abweichung zieht die nach Rolle verrechneten zuletzt bestätigten Zählerstände vom aktuellen Energiewert der Gruppe ab. Die Berechnung verwendet ungerundete Werte.",
     measurements: {
       energy: "Energie", power: "Leistung", deviation: "Abweichung (aktuell)",
       active_devices: "Eingeschaltete Geräte",
