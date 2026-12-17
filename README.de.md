@@ -6,7 +6,23 @@
 
 ![Electric Groups](custom_components/electric_groups/brand/logo.png)
 
+[![Im Katalog des Home-Assistant-Marketplace gelistet](https://img.shields.io/badge/Marketplace-Im%20Katalog-2e7d32?logo=homeassistant&logoColor=white)](https://github.com/hacs/default/pull/15994#event-39314513595)
+[![Aktuelles Release](https://img.shields.io/github/v/release/jan-brinkmann/ha-electric-groups?label=release)](https://github.com/jan-brinkmann/ha-electric-groups/releases/latest)
+![Commits seit dem letzten Release](https://img.shields.io/github/commits-since/jan-brinkmann/ha-electric-groups/latest)
+[![Monatliche Commit-Aktivität](https://img.shields.io/github/commit-activity/m/jan-brinkmann/ha-electric-groups)](https://github.com/jan-brinkmann/ha-electric-groups/commits/main)
+[![Status der Marketplace-Validierung](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml/badge.svg)](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml)
+
 Electric Groups fasst in Home Assistant Energieverbrauch (kWh) und Leistungsaufnahme (W) verschiedener Geräte zu Gruppen zusammen. Jede Gruppe erscheint als virtuelles Gerät.
+
+## Kernfunktionen
+
+- Mit **Summengruppen** den Verbrauch und die aktuelle Leistung ausgewählter Geräte und einzelner Sensoren addieren.
+- In **Differenzgruppen** die Messwerte ausgewählter Verbraucher vom Gesamtwert eines vorgeschalteten Zählers abziehen und so den Restverbrauch ermitteln.
+- Die **Energiehistorie** aus aufgezeichneten Statistiken für das **Energie-Dashboard** übernehmen oder neu aufbauen. So lässt sich auch der Verbrauch vor und nach einem Zählerwechsel zusammenführen.
+- In der **Mitgliederübersicht** aktuelle Messwerte und den Verbrauch für voreingestellte oder eigene Zeiträume vergleichen. Mitglieder sortieren und nach Verbrauch oder Einschaltzustand filtern.
+- Relais und Lichter einer Summengruppe mit dem optionalen **Gruppenschalter** gemeinsam ein- und ausschalten.
+- **Eingeschaltete Geräte** anhand von Relais- und Lichtzuständen, zugeordneten Ein/Aus-Entitäten oder Leistungsschwellen zählen.
+- Fehlende Messwerte und Abweichungen mit **Diagnosesensoren** nachvollziehen. Nach einem Ausfall füllt Electric Groups Lücken in der Energiehistorie der Gruppe durch Interpolation zwischen gültigen Messwerten.
 
 ## Summen- und Differenzgruppen
 
@@ -30,14 +46,18 @@ Eine smarte Zwischensteckdose misst zum Beispiel den Gesamtverbrauch an einer Me
 
 Voraussetzung ist Home Assistant ab 2026.11.2.
 
+<!-- ha-marketplace:exclude-start -->
+
 ### Über den Marketplace
+
+Electric Groups ist im Marketplace-Katalog verfügbar. Du kannst die Integration ohne GitHub-Anmeldung installieren.
 
 [![Electric Groups im Home-Assistant-Marketplace öffnen](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jan-brinkmann&repository=ha-electric-groups&category=integration)
 
-1. Öffne in Home Assistant **Einstellungen → Marketplace**. Wähle oben rechts die Option zum Hinzufügen über einen Link.
-2. Verbinde dein GitHub-Konto, falls der Marketplace dich dazu auffordert.
-3. Gib als GitHub-Link `https://github.com/jan-brinkmann/ha-electric-groups` ein und wähle **Hinzufügen**. Falls der Marketplace nach dem Typ fragt, wähle **Integration** und bestätige erneut mit **Hinzufügen**.
-4. Öffne **Electric Groups** im Marketplace, wähle **Installieren** und bestätige die Installation. Wenn Home Assistant einen Neustart anfordert, führe ihn aus.
+1. Öffne in Home Assistant **Einstellungen → Marketplace** und suche nach **Electric Groups**.
+2. Öffne **Electric Groups**, wähle **Installieren** und bestätige die Installation. Wenn Home Assistant einen Neustart anfordert, führe ihn aus.
+
+Wenn du Electric Groups bereits per Link hinzugefügt hast, verwendet der Marketplace dafür automatisch den Katalogeintrag.
 
 ### Manuelle Installation
 
@@ -45,6 +65,8 @@ Voraussetzung ist Home Assistant ab 2026.11.2.
 2. Öffne das Home-Assistant-Konfigurationsverzeichnis, in dem `configuration.yaml` liegt. Bei Home Assistant OS ist das üblicherweise `/config`. Bei Home Assistant Container ist es der Ordner, den du als `/config` eingebunden hast. [Konfigurationsverzeichnis finden](https://www.home-assistant.io/docs/configuration/#to-find-the-configuration-directory)
 3. Kopiere aus dem Archiv den kompletten Ordner `custom_components/electric_groups` in den Ordner `custom_components` deiner Home-Assistant-Konfiguration. Lege `custom_components` an, falls der Ordner noch fehlt. Danach liegt `manifest.json` unter `custom_components/electric_groups/manifest.json`, relativ zum Konfigurationsverzeichnis.
 4. Starte Home Assistant neu.
+
+<!-- ha-marketplace:exclude-end -->
 
 ### Electric Groups einrichten
 
