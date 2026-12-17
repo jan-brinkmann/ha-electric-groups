@@ -71,7 +71,7 @@ A sum group sensor is unavailable if you select no entities for that measurement
 
 The configuration link under **Device info** on the group device page opens the members overview. The tables show group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation and any notices about missing values or pending meter reports. The base device of a difference group and sensors without a device have separate tables. Select a device name to open its page, or select **Energy** or **Power** beneath it to open the corresponding entity. The measurements under **Group readings** also link to their entities. For sensors without a device, select the sensor name.
 
-Use **Energy period** to view the group's and its meters' energy for today, yesterday, this week, this month, this calendar year, or the last 24 hours, 7 days, 30 days, or 365 days. Calendar periods use Home Assistant's time zone, with weeks starting on Monday. Rolling periods count back in 24-hour days. The period applies to energy sorting as well.
+Use **Energy period** to view the group's and its meters' energy for today, yesterday, this week, the current or previous month, the current or previous calendar year, or the last 24 hours, 7 days, 30 days, or 365 days. Calendar periods use Home Assistant's time zone, with weeks starting on Monday. Rolling periods count back in 24-hour days. The period applies to energy sorting as well.
 
 Each preset fills **Start date** and **End date** with the corresponding dates. Edit either field or select **Custom range** to choose whole calendar days in Home Assistant's time zone, including the end date. Periods that reach today include the data available so far.
 

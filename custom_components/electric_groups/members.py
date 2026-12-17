@@ -45,6 +45,11 @@ if TYPE_CHECKING:
 _MODULE_URL = "/electric_groups_static/members.js"
 _GROUP_SYMBOLS_URL = "/electric_groups_static/group-symbols.png"
 _PANEL_COMPONENT = "electric-groups-members-panel"
+_PREVIOUS_CALENDAR_PERIODS = {
+    "yesterday": "today",
+    "last_month": "month",
+    "last_year": "year",
+}
 _ROLLING_PERIODS = {
     "last_24_hours": timedelta(hours=24),
     "last_7_days": timedelta(days=7),
@@ -401,21 +406,28 @@ def _period_start(period: str, now: datetime) -> datetime:
         day -= timedelta(days=day.weekday())
     elif period == "month":
         day = day.replace(day=1)
+    elif period == "last_month":
+        last_day = day.replace(day=1) - timedelta(days=1)
+        day = last_day.replace(day=1)
     elif period == "year":
         day = day.replace(month=1, day=1)
+    elif period == "last_year":
+        day = date(day.year - 1, 1, 1)
     return dt_util.as_utc(dt_util.start_of_local_day(day))
 
 
 def _period_bounds(
     period: str, now: datetime, start_date: date | None, end_date: date | None
 ) -> tuple[datetime, datetime]:
-    """Resolve UTC boundaries, including the final local day of a custom range.
+    """Resolve UTC boundaries for preset and custom periods.
 
-    Cap the end at the current instant. Raise ValueError for missing or reversed
-    custom dates.
+    End a completed calendar period at the start of the corresponding current
+    period. Include the final day of a custom range up to the current instant.
+    Raise ValueError for missing or reversed custom dates.
     """
     if period != "custom":
-        end = _period_start("today", now) if period == "yesterday" else now
+        current_period = _PREVIOUS_CALENDAR_PERIODS.get(period)
+        end = _period_start(current_period, now) if current_period is not None else now
         return _period_start(period, now), end
 
     if start_date is None or end_date is None or start_date > end_date:
@@ -434,7 +446,13 @@ def _period_bounds(
         prob.Required("group_id"): str,
         prob.Required("entity_ids"): prob.All([cv.strict_entity_id], prob.Coerce(set)),
         prob.Required("period"): prob.Any(
-            "today", "yesterday", "week", "month", "year", *_ROLLING_PERIODS, "custom"
+            "today",
+            "week",
+            "month",
+            "year",
+            *_PREVIOUS_CALENDAR_PERIODS,
+            *_ROLLING_PERIODS,
+            "custom",
         ),
         prob.Optional("start_date"): cv.date,
         prob.Optional("end_date"): cv.date,
@@ -464,9 +482,11 @@ async def _async_websocket_period_energy(
             start_day, end_day = msg["start_date"], msg["end_date"]
         else:
             start_day = dt_util.as_local(start).date()
-            end_day = (
-                start_day if period == "yesterday" else dt_util.as_local(end).date()
-            )
+            end_day = dt_util.as_local(end).date()
+            if period == "yesterday":
+                end_day = start_day
+            elif period in _PREVIOUS_CALENDAR_PERIODS:
+                end_day -= timedelta(days=1)
         dates = {"start_date": start_day.isoformat(), "end_date": end_day.isoformat()}
 
     readings: dict[str, float | None] = {}

@@ -1765,6 +1765,36 @@ async def test_group_members_period_energy(
         await ws.send_json_auto_id(retired_meter | {"period": "today"})
         assert (await ws.receive_json())["result"] == {"sensor.retired_meter": 4}
 
+        # April starts locally while the UTC date is still March 31.
+        freezer.move_to(datetime(2026, 3, 31, 22, 30, tzinfo=UTC))
+        for period, start_date, end_date, start, end, readings in (
+            (
+                "last_month",
+                "2026-03-01",
+                "2026-03-31",
+                datetime(2026, 2, 28, 23, tzinfo=UTC),
+                datetime(2026, 3, 31, 22, tzinfo=UTC),
+                {"sensor.retired_meter": 19},
+            ),
+            (
+                "last_year",
+                "2025-01-01",
+                "2025-12-31",
+                datetime(2024, 12, 31, 23, tzinfo=UTC),
+                datetime(2025, 12, 31, 23, tzinfo=UTC),
+                {},
+            ),
+        ):
+            await ws.send_json_auto_id(
+                retired_meter | {"period": period, "include_dates": True}
+            )
+            assert (await ws.receive_json())["result"] == {
+                "readings": readings,
+                "start_date": start_date,
+                "end_date": end_date,
+            }
+            assert executor.call_args.args[3:] == (start, end, False)
+
         # March 29 is a 23-hour local day after the change to summer time.
         freezer.move_to(now + timedelta(days=1))
         await ws.send_json_auto_id(

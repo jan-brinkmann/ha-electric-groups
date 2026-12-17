@@ -47,7 +47,9 @@ const messages = {
       yesterday: "Yesterday",
       week: "This week",
       month: "This month",
+      last_month: "Last month",
       year: "This calendar year",
+      last_year: "Last calendar year",
       last_24_hours: "Last 24 hours",
       last_7_days: "Last 7 days",
       last_30_days: "Last 30 days",
@@ -120,7 +122,9 @@ const messages = {
       yesterday: "Gestern",
       week: "Diese Woche",
       month: "Dieser Monat",
+      last_month: "Letzter Monat",
       year: "Dieses Kalenderjahr",
+      last_year: "Letztes Kalenderjahr",
       last_24_hours: "Letzte 24 Stunden",
       last_7_days: "Letzte 7 Tage",
       last_30_days: "Letzte 30 Tage",
@@ -207,18 +211,28 @@ function presetDates(period, timeZone, now = new Date()) {
 
   // Use UTC for arithmetic on the calendar date, independently of the browser's zone.
   const start = new Date(`${today}T00:00:00Z`);
+  let lastDay = today;
   if (period === "yesterday") {
     start.setUTCDate(start.getUTCDate() - 1);
+    lastDay = start.toISOString().slice(0, 10);
   } else if (period === "week") {
     const daysSinceMonday = (start.getUTCDay() + 6) % 7;
     start.setUTCDate(start.getUTCDate() - daysSinceMonday);
   } else if (period === "month") {
     start.setUTCDate(1);
+  } else if (period === "last_month") {
+    // Day zero is the last day of the preceding month.
+    start.setUTCDate(0);
+    lastDay = start.toISOString().slice(0, 10);
+    start.setUTCDate(1);
   } else if (period === "year") {
     start.setUTCMonth(0, 1);
+  } else if (period === "last_year") {
+    start.setUTCMonth(0, 0);
+    lastDay = start.toISOString().slice(0, 10);
+    start.setUTCMonth(0, 1);
   }
-  const firstDay = start.toISOString().slice(0, 10);
-  return [firstDay, period === "yesterday" ? firstDay : today];
+  return [start.toISOString().slice(0, 10), lastDay];
 }
 
 /** Return a finite reading in the table's unit, including unitless counts. */
