@@ -1,6 +1,6 @@
 """Expose a group's configured members to its Home Assistant panel."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
@@ -45,6 +45,11 @@ if TYPE_CHECKING:
 _MODULE_URL = "/electric_groups_static/members.js"
 _GROUP_SYMBOLS_URL = "/electric_groups_static/group-symbols.png"
 _PANEL_COMPONENT = "electric-groups-members-panel"
+_PREVIOUS_CALENDAR_PERIODS = {
+    "yesterday": "today",
+    "last_month": "month",
+    "last_year": "year",
+}
 _ROLLING_PERIODS = {
     "last_24_hours": timedelta(hours=24),
     "last_7_days": timedelta(days=7),
@@ -395,13 +400,43 @@ def _period_start(period: str, now: datetime) -> datetime:
         return now - duration
 
     day = dt_util.as_local(now).date()
-    if period == "week":
+    if period == "yesterday":
+        day -= timedelta(days=1)
+    elif period == "week":
         day -= timedelta(days=day.weekday())
     elif period == "month":
         day = day.replace(day=1)
+    elif period == "last_month":
+        last_day = day.replace(day=1) - timedelta(days=1)
+        day = last_day.replace(day=1)
     elif period == "year":
         day = day.replace(month=1, day=1)
+    elif period == "last_year":
+        day = date(day.year - 1, 1, 1)
     return dt_util.as_utc(dt_util.start_of_local_day(day))
+
+
+def _period_bounds(
+    period: str, now: datetime, start_date: date | None, end_date: date | None
+) -> tuple[datetime, datetime]:
+    """Resolve UTC boundaries for preset and custom periods.
+
+    End a completed calendar period at the start of the corresponding current
+    period. Include the final day of a custom range up to the current instant.
+    Raise ValueError for missing or reversed custom dates.
+    """
+    if period != "custom":
+        current_period = _PREVIOUS_CALENDAR_PERIODS.get(period)
+        end = _period_start(current_period, now) if current_period is not None else now
+        return _period_start(period, now), end
+
+    if start_date is None or end_date is None or start_date > end_date:
+        raise ValueError("Provide a start date and an end date on or after it")
+    start = dt_util.as_utc(dt_util.start_of_local_day(start_date))
+    if end_date >= dt_util.as_local(now).date():
+        return start, now
+    end = dt_util.start_of_local_day(end_date + timedelta(days=1))
+    return start, dt_util.as_utc(end)
 
 
 @websocket_api.require_admin
@@ -411,30 +446,61 @@ def _period_start(period: str, now: datetime) -> datetime:
         prob.Required("group_id"): str,
         prob.Required("entity_ids"): prob.All([cv.strict_entity_id], prob.Coerce(set)),
         prob.Required("period"): prob.Any(
-            "today", "week", "month", "year", *_ROLLING_PERIODS
+            "today",
+            "week",
+            "month",
+            "year",
+            *_PREVIOUS_CALENDAR_PERIODS,
+            *_ROLLING_PERIODS,
+            "custom",
         ),
+        prob.Optional("start_date"): cv.date,
+        prob.Optional("end_date"): cv.date,
+        prob.Optional("include_dates", default=False): bool,
     }
 )
 @websocket_api.async_response
 async def _async_websocket_period_energy(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Read kWh changes for the displayed meters and selected period."""
+    """Read kWh changes, optionally returning their inclusive local dates."""
     if _async_find_group(hass, msg["group_id"]) is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Group not found")
         return
-    now = dt_util.utcnow()
     period = msg["period"]
-    recorder = get_instance(hass)
-    await async_wait_for_recorder(recorder)
-    connection.send_result(
-        msg["id"],
-        await recorder.async_add_executor_job(
+    try:
+        start, end = _period_bounds(
+            period, dt_util.utcnow(), msg.get("start_date"), msg.get("end_date")
+        )
+    except (ValueError, OverflowError) as err:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(err))
+        return
+
+    dates = None
+    if msg["include_dates"]:
+        if period == "custom":
+            start_day, end_day = msg["start_date"], msg["end_date"]
+        else:
+            start_day = dt_util.as_local(start).date()
+            end_day = dt_util.as_local(end).date()
+            if period == "yesterday":
+                end_day = start_day
+            elif period in _PREVIOUS_CALENDAR_PERIODS:
+                end_day -= timedelta(days=1)
+        dates = {"start_date": start_day.isoformat(), "end_date": end_day.isoformat()}
+
+    readings: dict[str, float | None] = {}
+    if start < end:
+        recorder = get_instance(hass)
+        await async_wait_for_recorder(recorder)
+        readings = await recorder.async_add_executor_job(
             read_period_energy,
             recorder,
             msg["entity_ids"],
-            _period_start(period, now),
-            now,
+            start,
+            end,
             period in _ROLLING_PERIODS,
-        ),
+        )
+    connection.send_result(
+        msg["id"], readings if dates is None else {**dates, "readings": readings}
     )

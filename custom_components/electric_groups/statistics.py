@@ -230,11 +230,14 @@ def _last_compiled_interval(session: Session) -> datetime | None:
 
 @dataclass(frozen=True)
 class _PeriodSum:
-    """A meter's cumulative sum at the end of a Recorder interval."""
+    """A meter's cumulative sum and checkpoint details for a Recorder interval."""
 
+    start: float
     end: float
     total: float
     unit: str
+    state: float | None
+    last_reset: float | None
 
 
 def _energy_sums_at(
@@ -243,23 +246,37 @@ def _energy_sums_at(
     earliest_start: float,
     latest_start: float,
     *,
-    opening: bool,
+    boundary: Literal["opening", "first", "closing"],
     resolution: int,
-) -> Select[tuple[str | None, str | None, float, float | None, bool, int, float]]:
-    """Select the latest energy sum within an inclusive range of interval starts.
+) -> Select[
+    tuple[
+        str | None,
+        str | None,
+        float,
+        float | None,
+        float | None,
+        float | None,
+        str,
+        int,
+        float,
+    ]
+]:
+    """Select the requested energy sum within an inclusive range of interval starts.
 
-    A five-minute statistic ending on an hour boundary can also be used as an
-    hourly checkpoint.
+    Select the earliest interval for a fallback baseline and the latest otherwise.
+    A five-minute statistic ending on an hour boundary can serve as an hourly sum.
     """
     seconds = table.duration.total_seconds()
-    latest_id = (
+    row_id = (
         select(table.id)
         .where(
             table.metadata_id == StatisticsMeta.id,
             table.start_ts.between(earliest_start, latest_start),
             table.sum.is_not(None),
         )
-        .order_by(table.start_ts.desc())
+        .order_by(
+            table.start_ts.asc() if boundary == "first" else table.start_ts.desc()
+        )
         .limit(1)
         .correlate(StatisticsMeta)
         .scalar_subquery()
@@ -270,12 +287,14 @@ def _energy_sums_at(
             StatisticsMeta.unit_of_measurement,
             (table.start_ts + seconds).label("interval_end"),
             table.sum,
-            literal(opening).label("opening"),
+            table.state,
+            table.last_reset_ts,
+            literal(boundary).label("boundary"),
             literal(resolution).label("resolution"),
             literal(seconds).label("interval_seconds"),
         )
         .select_from(StatisticsMeta)
-        .join(table, table.id == latest_id)
+        .join(table, table.id == row_id)
         .where(
             StatisticsMeta.statistic_id.in_(entity_ids),
             StatisticsMeta.has_sum.is_(True),
@@ -297,10 +316,11 @@ def read_period_energy(
 ) -> dict[str, float | None]:
     """Read changes in recorded energy sums in kWh on the Recorder read executor.
 
-    Count whole intervals inside the selected period. Match the resolution of
-    the opening and closing checkpoints for rolling periods. Return None for a
-    meter with data and no suitable opening sum. Omit meters without a completed
-    statistic in the period.
+    Match the resolution of the opening and closing checkpoints for rolling
+    periods when possible. If there is no suitable opening checkpoint, measure
+    between distinct observations inside the period, treating a copied hourly
+    sum as the same observation. Return None for a meter with data but without
+    two comparable sums. Omit meters without a completed statistic in the period.
     """
     if not entity_ids:
         return {}
@@ -318,21 +338,22 @@ def read_period_energy(
                 entity_ids,
                 opening_start,
                 opening_start,
-                opening=True,
+                boundary="opening",
                 resolution=resolution,
             )
         )
         # A roll-up that starts before the cutoff can contain only earlier readings.
-        queries.append(
-            _energy_sums_at(
-                table,
-                entity_ids,
-                start_ts,
-                end_ts - resolution,
-                opening=False,
-                resolution=resolution,
+        for boundary in ("first", "closing"):
+            queries.append(
+                _energy_sums_at(
+                    table,
+                    entity_ids,
+                    start_ts,
+                    end_ts - resolution,
+                    boundary=boundary,
+                    resolution=resolution,
+                )
             )
-        )
     if rolling:
         # The short-term sum on the last hour boundary can be available before
         # the corresponding hourly roll-up.
@@ -344,7 +365,7 @@ def read_period_energy(
                 entity_ids,
                 max(start_ts, closing_bucket_start),
                 closing_bucket_start,
-                opening=False,
+                boundary="closing",
                 resolution=_HOUR,
             )
         )
@@ -353,22 +374,32 @@ def read_period_energy(
     query = union_all(*queries).order_by(desc("interval_end"), "interval_seconds")
     opening_sums: dict[tuple[str, int], _PeriodSum] = {}
     closing_sums: dict[tuple[str, int], _PeriodSum] = {}
+    first_sums: dict[str, _PeriodSum] = {}
     with session_scope(session=recorder.get_session(), read_only=True) as session:
         for (
             entity_id,
             unit,
             interval_end,
             total,
-            opening,
+            state,
+            last_reset,
+            boundary,
             resolution,
-            _seconds,
+            seconds,
         ) in session.execute(query):
             assert entity_id is not None and unit is not None and total is not None
-            if isfinite(total):
-                sums = opening_sums if opening else closing_sums
-                sums.setdefault(
-                    (entity_id, resolution), _PeriodSum(interval_end, total, unit)
-                )
+            if not isfinite(total):
+                continue
+            sample = _PeriodSum(
+                interval_end - seconds, interval_end, total, unit, state, last_reset
+            )
+            if boundary == "first":
+                earliest = first_sums.get(entity_id)
+                if earliest is None or sample.end < earliest.end:
+                    first_sums[entity_id] = sample
+            else:
+                sums = opening_sums if boundary == "opening" else closing_sums
+                sums.setdefault((entity_id, resolution), sample)
 
     readings: dict[str, float | None] = {}
     for entity_id in entity_ids:
@@ -388,9 +419,23 @@ def read_period_energy(
             default=None,
         )
         if window is None:
-            readings[entity_id] = None
-            continue
-        first, last = window
+            first = first_sums.get(entity_id)
+            last: _PeriodSum | None = max(
+                (sample for sample in ends if sample), key=lambda sample: sample.end
+            )
+            if (
+                first is not None
+                and last.start < first.end < last.end
+                and (last.total, last.state, last.last_reset)
+                == (first.total, first.state, first.last_reset)
+            ):
+                # The hourly roll-up can repeat the first short-term observation.
+                last = ends[0]
+            if first is None or last is None or first.end >= last.end:
+                readings[entity_id] = None
+                continue
+        else:
+            first, last = window
         value = EnergyConverter.convert(last.total - first.total, last.unit, _UNIT)
         if isfinite(value):
             readings[entity_id] = value

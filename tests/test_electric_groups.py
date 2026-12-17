@@ -1591,6 +1591,7 @@ async def test_group_members_page(
     ("period", "expected"),
     [
         ("today", "2026-03-28T23:00:00+00:00"),
+        ("yesterday", "2026-03-27T23:00:00+00:00"),
         ("week", "2026-03-22T23:00:00+00:00"),
         ("month", "2026-02-28T23:00:00+00:00"),
         ("year", "2025-12-31T23:00:00+00:00"),
@@ -1614,7 +1615,7 @@ async def test_group_members_period_energy(
     hass_read_only_access_token: str,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    """Read energy and report missing baselines for the panel's meter snapshot."""
+    """Read energy for preset and custom periods from the displayed meter snapshot."""
     assert await async_setup_component(hass, "websocket_api", {})
     hass.config.components.add("frontend")
     entry = await create_integration(hass)
@@ -1644,6 +1645,7 @@ async def test_group_members_period_energy(
 
     hour = now.replace(minute=0)
     midnight = datetime(2026, 3, 28, 23, tzinfo=UTC)
+    next_midnight = midnight + timedelta(hours=23)
     old_hour = hour - timedelta(days=365)
     closing_hour = hour - timedelta(hours=1)
     last_sample = hour + timedelta(minutes=10)
@@ -1703,8 +1705,11 @@ async def test_group_members_period_energy(
             "sensor.retired_meter",
             UnitOfEnergy.KILO_WATT_HOUR,
             [
+                (StatisticsShortTerm, midnight - timedelta(days=1, minutes=5), 940, 20),
                 (StatisticsShortTerm, midnight - timedelta(minutes=5), 950, 30),
                 (StatisticsShortTerm, last_sample, 954, 34),
+                (StatisticsShortTerm, next_midnight - timedelta(minutes=5), 955, 35),
+                (StatisticsShortTerm, next_midnight, 959, 39),
             ],
         ),
     ):
@@ -1738,28 +1743,110 @@ async def test_group_members_period_energy(
             wraps=recorder_mock.async_add_executor_job,
         ) as executor,
     ):
-        for period, group_total, plug_total in (
-            ("today", -2, 1.5),
-            ("last_24_hours", 4, 1.9),
-            ("last_365_days", 6, 3.4),
+        for period, group_total, plug_total, truncated_total in (
+            ("today", -2, 1.5, 10),
+            ("last_24_hours", 4, 1.9, 10),
+            ("last_365_days", 6, 3.4, 20),
         ):
             await ws.send_json_auto_id(command | {"period": period})
             readings = (await ws.receive_json())["result"]
-            assert readings.pop("sensor.truncated_meter") is None
             assert readings == pytest.approx(
                 {
                     "sensor.remaining_energy": group_total,
                     "sensor.plug_meter": plug_total,
                     "sensor.base_meter": 0,
+                    "sensor.truncated_meter": truncated_total,
                 }
             )
             assert executor.call_args.args[0] is read_period_energy
 
         # A paused panel can still display meters removed from the current group.
-        await ws.send_json_auto_id(
-            command | {"period": "today", "entity_ids": ["sensor.retired_meter"]}
-        )
+        retired_meter = command | {"entity_ids": ["sensor.retired_meter"]}
+        await ws.send_json_auto_id(retired_meter | {"period": "today"})
         assert (await ws.receive_json())["result"] == {"sensor.retired_meter": 4}
+
+        # April starts locally while the UTC date is still March 31.
+        freezer.move_to(datetime(2026, 3, 31, 22, 30, tzinfo=UTC))
+        for period, start_date, end_date, start, end, readings in (
+            (
+                "last_month",
+                "2026-03-01",
+                "2026-03-31",
+                datetime(2026, 2, 28, 23, tzinfo=UTC),
+                datetime(2026, 3, 31, 22, tzinfo=UTC),
+                {"sensor.retired_meter": 19},
+            ),
+            (
+                "last_year",
+                "2025-01-01",
+                "2025-12-31",
+                datetime(2024, 12, 31, 23, tzinfo=UTC),
+                datetime(2025, 12, 31, 23, tzinfo=UTC),
+                {},
+            ),
+        ):
+            await ws.send_json_auto_id(
+                retired_meter | {"period": period, "include_dates": True}
+            )
+            assert (await ws.receive_json())["result"] == {
+                "readings": readings,
+                "start_date": start_date,
+                "end_date": end_date,
+            }
+            assert executor.call_args.args[3:] == (start, end, False)
+
+        # March 29 is a 23-hour local day after the change to summer time.
+        freezer.move_to(now + timedelta(days=1))
+        await ws.send_json_auto_id(
+            retired_meter | {"period": "yesterday", "include_dates": True}
+        )
+        assert (await ws.receive_json())["result"] == {
+            "readings": {"sensor.retired_meter": 5},
+            "start_date": "2026-03-29",
+            "end_date": "2026-03-29",
+        }
+        assert executor.call_args.args[3:5] == (midnight, next_midnight)
+
+        custom = retired_meter | {"period": "custom", "end_date": "2026-03-29"}
+        for start_date, total in (("2026-03-29", 5), ("2026-03-28", 15)):
+            await ws.send_json_auto_id(custom | {"start_date": start_date})
+            assert (await ws.receive_json())["result"] == {
+                "sensor.retired_meter": total
+            }
+
+        await ws.send_json_auto_id(
+            custom
+            | {
+                "start_date": "2026-03-29",
+                "end_date": "2026-03-30",
+                "include_dates": True,
+            }
+        )
+        assert (await ws.receive_json())["result"] == {
+            "readings": {"sensor.retired_meter": 9},
+            "start_date": "2026-03-29",
+            "end_date": "2026-03-30",
+        }
+        assert executor.call_args.args[4] == now + timedelta(days=1)
+
+        await ws.send_json_auto_id(
+            custom | {"start_date": "2026-04-01", "end_date": "2026-04-01"}
+        )
+        assert (await ws.receive_json())["result"] == {}
+
+        for dates in ({}, {"start_date": "2026-03-30"}, {"start_date": "2026-02-30"}):
+            await ws.send_json_auto_id(custom | dates)
+            assert (await ws.receive_json())["error"]["code"] == "invalid_format"
+
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Factory")):
+        await ws.send_json_auto_id(
+            retired_meter | {"period": "today", "include_dates": True}
+        )
+        assert (await ws.receive_json())["result"] == {
+            "readings": {},
+            "start_date": "2026-03-30",
+            "end_date": "2026-03-30",
+        }
 
     await ws.send_json_auto_id(command | {"period": "invalid"})
     assert (await ws.receive_json())["error"]["code"] == "invalid_format"
@@ -1800,6 +1887,85 @@ async def test_rolling_period_uses_whole_hours_without_short_term_baseline(
     assert await recorder_mock.async_add_executor_job(
         read_period_energy, recorder_mock, {entity_id}, start, end, True
     ) == {entity_id: 38}
+
+
+async def test_yearly_lookback_uses_first_statistics_for_a_new_meter(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Read a new meter from its first hourly sum to its latest completed sum."""
+    end = datetime(2026, 3, 29, 10, 50, tzinfo=UTC)
+    hour = end.replace(minute=0)
+    meter = "sensor.new_meter"
+    metadata = energy_statistics_metadata(meter)
+    metadata["unit_of_measurement"] = UnitOfEnergy.WATT_HOUR
+    recorder_mock.async_import_statistics(
+        metadata,
+        [
+            StatisticData(start=hour - timedelta(days=29), sum=12000, state=90000),
+            StatisticData(start=hour - timedelta(hours=1), sum=13000, state=91000),
+        ],
+        Statistics,
+    )
+    last_sample = end - timedelta(minutes=5)
+    recorder_mock.async_import_statistics(
+        metadata,
+        [
+            StatisticData(start=last_sample, sum=15500, state=93500),
+            StatisticData(start=end, sum=16000, state=94000),
+        ],
+        StatisticsShortTerm,
+    )
+    single_sample = "sensor.single_sample"
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(single_sample),
+        [StatisticData(start=last_sample, sum=15, state=90)],
+        StatisticsShortTerm,
+    )
+    await async_wait_recording_done(hass)
+
+    assert await recorder_mock.async_add_executor_job(
+        read_period_energy,
+        recorder_mock,
+        {meter, single_sample},
+        end - timedelta(days=365),
+        end,
+        True,
+    ) == {meter: 3.5, single_sample: None}
+
+
+async def test_period_energy_counts_distinct_observations_with_hourly_rollups(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Count hourly copies once and return zero for distinct flat readings."""
+    start = datetime(2026, 3, 29, 10, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    single_sample = "sensor.single_sample"
+    flat_meter = "sensor.flat_meter"
+    for entity_id, minutes in ((single_sample, (5,)), (flat_meter, (5, 15))):
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata(entity_id),
+            [
+                StatisticData(start=start + timedelta(minutes=minute), sum=12, state=90)
+                for minute in minutes
+            ],
+            StatisticsShortTerm,
+        )
+    await async_wait_recording_done(hass)
+    do_adhoc_statistics(hass, start=end - timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+
+    entity_ids = {single_sample, flat_meter}
+    hourly = await recorder_mock.async_add_executor_job(
+        statistics_during_period, hass, start, end, entity_ids, "hour", None, {"sum"}
+    )
+    assert {meter: [row["sum"] for row in rows] for meter, rows in hourly.items()} == {
+        single_sample: [12],
+        flat_meter: [12],
+    }
+    for rolling in (False, True):
+        assert await recorder_mock.async_add_executor_job(
+            read_period_energy, recorder_mock, entity_ids, start, end, rolling
+        ) == {single_sample: None, flat_meter: 0}
 
 
 async def test_period_energy_ignores_rollups_straddling_local_midnight(
