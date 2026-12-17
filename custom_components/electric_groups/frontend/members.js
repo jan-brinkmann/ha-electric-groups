@@ -406,6 +406,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
           margin-block-start: .5rem;
         }
         .energy-period-controls[hidden] { display: none; }
+        .energy-period-select { flex-basis: 100%; }
         .energy-period-status { color: var(--secondary-text-color); font-size: .875rem; }
         .sort-by, .energy-period {
           display: inline-flex;
@@ -789,7 +790,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const controls = document.createElement("div");
     controls.className = "energy-period-controls";
     const label = document.createElement("label");
-    label.className = "energy-period";
+    label.className = "energy-period energy-period-select";
     const select = document.createElement("select");
     select.name = "energy_period";
     const saved = this.#energyPeriod ?? this.#readPreference("energy_period");
