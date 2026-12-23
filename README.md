@@ -11,7 +11,7 @@
 [![Latest release](https://img.shields.io/github/v/release/jan-brinkmann/ha-electric-groups?label=release)](https://github.com/jan-brinkmann/ha-electric-groups/releases/latest)
 ![Commits since the latest release](https://img.shields.io/github/commits-since/jan-brinkmann/ha-electric-groups/latest)
 [![Monthly commit activity](https://img.shields.io/github/commit-activity/m/jan-brinkmann/ha-electric-groups)](https://github.com/jan-brinkmann/ha-electric-groups/commits/main)
-[![Marketplace validation status](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml/badge.svg)](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml)
+[![Marketplace validation status](https://img.shields.io/github/actions/workflow/status/jan-brinkmann/ha-electric-groups/validate.yml?branch=main&label=Validate&logo=github&logoColor=white)](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml)
 
 Electric Groups combines energy consumption (kWh) and power draw (W) from different devices into groups in Home Assistant. Each group appears as a virtual device.
 
