@@ -7,10 +7,11 @@
 ![Electric Groups](custom_components/electric_groups/brand/logo.png)
 
 [![Im Katalog des Home-Assistant-Marketplace gelistet](https://img.shields.io/badge/Marketplace-Im%20Katalog-2e7d32?logo=homeassistant&logoColor=white)](https://github.com/hacs/default/pull/15994#event-39314513595)
+[![Gemeldete Home-Assistant-Installationen](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fanalytics.home-assistant.io%2Fcustom_integrations.json&query=%24.electric_groups.total&label=Nutzung&suffix=%20Installationen&logo=homeassistant&logoColor=white&cacheSeconds=15600)](https://analytics.home-assistant.io/integrations/)
 [![Aktuelles Release](https://img.shields.io/github/v/release/jan-brinkmann/ha-electric-groups?label=release)](https://github.com/jan-brinkmann/ha-electric-groups/releases/latest)
 ![Commits seit dem letzten Release](https://img.shields.io/github/commits-since/jan-brinkmann/ha-electric-groups/latest)
 [![Monatliche Commit-Aktivität](https://img.shields.io/github/commit-activity/m/jan-brinkmann/ha-electric-groups)](https://github.com/jan-brinkmann/ha-electric-groups/commits/main)
-[![Status der Marketplace-Validierung](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml/badge.svg)](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml)
+[![Status der Marketplace-Validierung](https://img.shields.io/github/actions/workflow/status/jan-brinkmann/ha-electric-groups/validate.yml?branch=main&label=Validate&logo=github&logoColor=white)](https://github.com/jan-brinkmann/ha-electric-groups/actions/workflows/validate.yml)
 
 Electric Groups fasst in Home Assistant Energieverbrauch (kWh) und Leistungsaufnahme (W) verschiedener Geräte zu Gruppen zusammen. Jede Gruppe erscheint als virtuelles Gerät.
 

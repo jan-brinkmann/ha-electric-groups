@@ -1,4 +1,4 @@
-name: Validate Marketplace integration
+name: Validate
 
 on:
   push:
