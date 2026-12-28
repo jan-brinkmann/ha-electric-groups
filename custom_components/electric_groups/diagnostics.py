@@ -7,14 +7,20 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
 from . import ElectricGroupsEntry
-from .const import CONF_REQUIRE_ALL_SOURCES_DEFAULT, CONF_SOURCES, DOMAIN, MEASUREMENTS
+from .const import (
+    CONF_REQUIRE_ALL_SOURCES_DEFAULT,
+    CONF_SOURCES,
+    CONTINUATIONS,
+    DOMAIN,
+    MEASUREMENTS,
+)
 from .source_status import SourceStatus
 
 
 def _group_diagnostics(
     entry: ElectricGroupsEntry, group: ConfigSubentry
 ) -> dict[str, Any]:
-    """Report both measurements using anonymous labels for source entities."""
+    """Report configured measurements using anonymous labels for source entities."""
     storage = getattr(entry, "runtime_data", None)
     default_mode = group.data.get(CONF_REQUIRE_ALL_SOURCES_DEFAULT, False)
     data: dict[str, Any] = {
@@ -26,6 +32,8 @@ def _group_diagnostics(
         ),
     }
     for kind in MEASUREMENTS:
+        if group.subentry_type in CONTINUATIONS and not group.data[CONF_SOURCES][kind]:
+            continue
         status = (
             storage.source_statuses.get((group.subentry_id, kind))
             if storage is not None

@@ -27,6 +27,7 @@ from .const import (
     CONF_DEVICES,
     CONF_POWER_ENTITIES,
     CONF_SOURCES,
+    CONTINUATIONS,
     DOMAIN,
     ENTITY_FIELDS,
     MEASUREMENTS,
@@ -107,10 +108,19 @@ def entity_reference(registry: er.EntityRegistry, entity_id: str) -> str:
 def device_sources(
     hass: HomeAssistant, device_id: str
 ) -> dict[SensorDeviceClass, set[str]]:
-    """Find all enabled energy and power sensors on a device."""
+    """Find device meters, excluding continuations of those same readings."""
     registry = er.async_get(hass)
     sources = {device_class: set() for device_class in MEASUREMENTS}
     for entry in er.async_entries_for_device(registry, device_id):
+        if (
+            entry.platform == DOMAIN
+            and entry.config_entry_id is not None
+            and entry.config_subentry_id is not None
+            and (config := hass.config_entries.async_get_entry(entry.config_entry_id))
+            and (group := config.subentries.get(entry.config_subentry_id))
+            and group.subentry_type in CONTINUATIONS
+        ):
+            continue
         if (device_class := source_class(hass, entry.entity_id)) is not None:
             sources[device_class].add(entry.id)
     return sources

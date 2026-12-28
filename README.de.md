@@ -20,10 +20,32 @@ Electric Groups fasst in Home Assistant Energieverbrauch (kWh) und Leistungsaufn
 - Mit **Summengruppen** den Verbrauch und die aktuelle Leistung ausgewählter Geräte und einzelner Sensoren addieren.
 - In **Differenzgruppen** die Messwerte ausgewählter Verbraucher vom Gesamtwert eines vorgeschalteten Zählers abziehen und so den Restverbrauch ermitteln.
 - Die **Energiehistorie** aus aufgezeichneten Statistiken für das **Energie-Dashboard** übernehmen oder neu aufbauen. So lässt sich auch der Verbrauch vor und nach einem Zählerwechsel zusammenführen.
+- Die **Energie- oder Leistungshistorie** bei einem Gerätewechsel fortführen und die neuen Sensoren direkt auf der Geräteseite des aktuellen Zählers anzeigen.
 - In der **Mitgliederübersicht** aktuelle Messwerte und den Verbrauch für voreingestellte oder eigene Zeiträume vergleichen. Mitglieder sortieren und nach Verbrauch oder Einschaltzustand filtern.
 - Relais und Lichter einer Summengruppe mit dem optionalen **Gruppenschalter** gemeinsam ein- und ausschalten.
 - **Eingeschaltete Geräte** anhand von Relais- und Lichtzuständen, zugeordneten Ein/Aus-Entitäten oder Leistungsschwellen zählen.
 - Fehlende Messwerte und Abweichungen mit **Diagnosesensoren** nachvollziehen. Nach einem Ausfall füllt Electric Groups Lücken in der Energiehistorie der Gruppe durch Interpolation zwischen gültigen Messwerten.
+
+## Energie- und Leistungshistorie bei einem Gerätewechsel fortführen
+
+Wenn du ein Messgerät austauschst oder über eine andere Integration neu anlernst, führt Electric Groups die Messgrößen fort, die beide Geräte liefern. Haben beide Geräte Energie- und Leistungssensoren, werden beide Historien gemeinsam übernommen. Misst eines der Geräte nur Leistung, genügt ein Leistungssensor am anderen Gerät. Für Energie gilt dasselbe. Für jede fortgeführte Messgröße braucht der Recorder eine bisherige Statistik.
+
+1. Öffne **Einstellungen → Geräte & Dienste → Electric Groups → Energie- und Leistungshistorie fortführen**.
+2. Gib einen gemeinsamen Namen ein, etwa **Waschmaschine**.
+3. Wähle **Altes Gerät** und **Neues Gerät** und speichere. Electric Groups wählt die passenden Sensoren automatisch aus. Gibt es mehrere Sensoren für dieselbe Messgröße, wähle den gewünschten Kanal im Dialog aus.
+
+Ist das alte Gerät oder seine Integration schon entfernt, lass **Altes Gerät** frei und wähle die noch vorhandene **Bisherige Energiestatistik**, **Bisherige Leistungsstatistik** oder beide. Du kannst auch die Statistik einer früheren Fortführung auswählen. Die aktuellen Sensoren kannst du einzeln angeben oder über **Neues Gerät** ermitteln lassen.
+
+Auf der neuen Geräteseite erscheint pro fortgeführter Messgröße ein zusätzlicher Sensor. Im Beispiel lauten die Entitäts-IDs bei freier Namenswahl `sensor.waschmaschine_energy` und `sensor.waschmaschine_power`. Electric Groups liest die Originalsensoren und ihre aufgezeichneten Daten nur aus.
+
+- **Energie.** Die verfügbaren Stunden- und Fünf-Minuten-Statistiken beider Zähler werden addiert. Hat der alte Zähler 120 kWh und der neue bereits 8 kWh Verbrauch aufgezeichnet, startet der gemeinsame Sensor bei 128 kWh. Überschneiden sich die Zeiträume, zählt der Verbrauch beider Zähler. Ohne eigene Statistik dient der erste Messwert des neuen Zählers als Ausgangspunkt. Ab dem Import zählen nur noch Änderungen des aktuellen Zählers.
+- **Leistung.** Electric Groups übernimmt die noch vorhandenen Einzelmessungen und die Mittel-, Minimal- und Maximalwerte aus den Stunden- und Fünf-Minuten-Statistiken. Haben beide Zähler im selben Statistikintervall gemessen, gelten die Werte des aktuellen Zählers. Der Sensor zeigt dessen momentane Leistung in Watt. Fehlt der aktuelle Messwert, ist der Leistungssensor vorübergehend nicht verfügbar.
+
+Beim nächsten Wechsel wählst du im Menü der Fortführung **Energie- und Leistungshistorie bearbeiten** und für jede bisher fortgeführte Messgröße den passenden Sensor des neuen Geräts. Die fortgeführten Sensoren ziehen mit ihren Entitäts-IDs und Historien auf die neue Geräteseite um. Das funktioniert auch, wenn das vorherige Gerät schon entfernt wurde.
+
+Führst du bisher nur eine Messgröße fort, kannst du beim Bearbeiten die zweite Messgröße mit ihrer bisherigen Statistik und dem passenden aktuellen Sensor ergänzen.
+
+Wählst du das ganze Gerät als Gruppenmitglied, verwendet die Gruppe seine eigenen Zähler. Die fortgeführten Sensoren kannst du einzeln auswählen.
 
 ## Summen- und Differenzgruppen
 
@@ -31,7 +53,7 @@ Electric Groups fasst in Home Assistant Energieverbrauch (kWh) und Leistungsaufn
 
 Eine **Summengruppe** zeigt, was die ausgewählten Verbraucher zusammen benötigen. Sie addiert den Energieverbrauch in kWh und die aktuelle Leistung in W jeweils separat. So kannst du zum Beispiel die Leuchten eines Raums gemeinsam auswerten. Haben zwei Leuchten im selben Zeitraum 0,1 kWh und 0,2 kWh verbraucht, sind es zusammen 0,3 kWh. Ziehen sie gleichzeitig 15 W und 25 W, zeigt der Leistungssensor 40 W.
 
-#### Energiehistorie beim Austausch eines Messgeräts
+#### Energiehistorie mit einer Summengruppe zusammenführen
 
 Wenn du das Messgerät eines Verbrauchers austauschst, kann eine Summengruppe den Verbrauch vor und nach dem Wechsel in einer gemeinsamen Energiehistorie zusammenführen. Dazu wählst du beim Anlegen die Energieentitäten des alten und des neuen Messgeräts aus und aktivierst **Energiehistorie übernehmen**. Die alte Entität muss zu diesem Zeitpunkt noch auswählbar sein. Die Gruppe übernimmt die vorhandenen Langzeitstatistiken beider Messgeräte.
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from math import fsum, isclose, isfinite
 from typing import NotRequired, TypedDict
 
+from .history_rebuild import HistoryState
 from .sources import Reading, SourceWeights
 
 # Match Recorder's reset threshold for total-increasing meters.
@@ -80,13 +81,17 @@ class EnergyGap(TypedDict):
     end: EnergyPoint
 
 
-class EnergyState(TypedDict):
-    """Persist totals, meter checkpoints, completed rebuilds, and outage recovery."""
+class EnergyState(HistoryState):
+    """Persist totals, meter checkpoints, history requests, and outage recovery.
+
+    While extending a series, continuation_base is the previous live total and
+    continuation_sum is the expected final Recorder sum before live changes.
+    """
 
     total: float
     meters: dict[str, MeterCheckpoint]
-    history_imported: bool
-    history_rebuild_id: NotRequired[str | None]
+    continuation_base: NotRequired[float]
+    continuation_sum: NotRequired[float]
     published_total: NotRequired[float | None]
     all_sources_available: NotRequired[bool | None]
     pending_reports: NotRequired[list[str]]

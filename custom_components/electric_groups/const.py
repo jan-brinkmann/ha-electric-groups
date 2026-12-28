@@ -15,6 +15,12 @@ ATTR_HISTORY_REBUILD_ID = f"{DOMAIN}_history_rebuild_id"
 
 GROUP_SUM = "sum"
 GROUP_DIFFERENCE = "difference"
+CONTINUATION = "continuation"
+LEGACY_CONTINUATIONS = {
+    "energy_continuation": SensorDeviceClass.ENERGY,
+    "power_continuation": SensorDeviceClass.POWER,
+}
+CONTINUATIONS = {CONTINUATION, *LEGACY_CONTINUATIONS}
 ISSUE_PENDING_ENERGY_REPORTS = "pending_energy_reports"
 
 CONF_DEVICES = "devices"
@@ -25,6 +31,15 @@ CONF_ON_OFF_ENTITIES = "on_off_entities"
 CONF_POWER_THRESHOLDS = "power_thresholds"
 CONF_BASE_DEVICE = "base_device"
 CONF_IMPORT_HISTORY = "import_history"
+CONF_PREVIOUS_STATISTIC = "previous_statistic"
+CONF_PREVIOUS_STATISTICS = "previous_statistics"
+CONF_CHANGED_METERS = "changed_meters"
+CONF_PREVIOUS_DEVICE = "previous_device"
+CONF_CURRENT_DEVICE = "current_device"
+CONF_PREVIOUS_ENERGY_STATISTIC = "previous_energy_statistic"
+CONF_PREVIOUS_POWER_STATISTIC = "previous_power_statistic"
+CONF_CURRENT_ENERGY_METER = "current_energy_meter"
+CONF_CURRENT_POWER_METER = "current_power_meter"
 CONF_REBUILD_HISTORY = "rebuild_history"
 CONF_HISTORY_REBUILD_ID = "history_rebuild_id"
 CONF_REBUILD_CONFIG_REVISION = "rebuild_config_revision"

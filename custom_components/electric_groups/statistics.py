@@ -1,4 +1,4 @@
-"""Read and rebuild Electric Groups energy and deviation from Recorder statistics."""
+"""Read and write group and meter histories in Home Assistant Recorder."""
 
 import asyncio
 from collections.abc import Callable
@@ -20,6 +20,9 @@ from homeassistant.components.recorder.db_schema import (
     StatisticsMeta,
     StatisticsRuns,
     StatisticsShortTerm,
+)
+from homeassistant.components.recorder.history import (
+    get_full_significant_states_with_session,
 )
 from homeassistant.components.recorder.models import (
     StatisticData,
@@ -55,8 +58,9 @@ from sqlalchemy import delete, desc, func, literal, or_, select, union_all, upda
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 
+from .const import MEASUREMENTS
 from .energy import EnergyState, MeterCheckpoint, energy_deviation
-from .sources import Reading, SourceWeights
+from .sources import Reading, SourceWeights, read_measurement
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _UNIT = UnitOfEnergy.KILO_WATT_HOUR
@@ -75,11 +79,24 @@ class HistorySeries:
 
 
 @dataclass
+class HistoryTarget:
+    """One output series and its write policy in the shared Recorder transaction."""
+
+    metadata: StatisticMetaData
+    state_class: SensorStateClass
+    series: HistorySeries
+    replace: bool
+    source_ids: frozenset[str]
+
+
+@dataclass
 class History:
-    """The reconstructed energy and deviation series and their live checkpoint."""
+    """Reconstructed output series, live checkpoint, and read-only input IDs."""
 
     energy: HistorySeries = field(default_factory=HistorySeries)
     deviation: HistorySeries = field(default_factory=HistorySeries)
+    continuation: bool = False
+    source_ids: frozenset[str] = frozenset()
     state: EnergyState = field(
         default_factory=lambda: EnergyState(
             total=0.0, meters={}, history_imported=False
@@ -89,9 +106,9 @@ class History:
 
 @dataclass(frozen=True)
 class RecordedReading:
-    """A Recorder consumption sum with the corresponding sensor reading."""
+    """A Recorder consumption sum with an optional live meter checkpoint."""
 
-    reading: Reading
+    reading: Reading | None
     total: float
 
 
@@ -101,13 +118,15 @@ def combine_statistics(
     weights: SourceWeights,
     *,
     state_since: float | None = None,
+    historical_ref: str | None = None,
 ) -> History:
     """Combine sums and compare contemporaneous meter readings at interval ends.
 
     Energy carries forward the last known consumption sum. Deviation requires a
     valid reading for every configured source in the interval being compared.
+    A historical statistic contributes only its sum, even without a meter state.
     """
-    result = History()
+    result = History(continuation=historical_ref is not None)
     events: dict[float, dict[str, RecordedReading]] = {}
     latest: dict[str, RecordedReading] = {}
     deviation_samples = result.deviation.samples
@@ -125,16 +144,16 @@ def combine_statistics(
         for ref, records in rows.items():
             for row in records:
                 value, total = row.get("state"), row.get("sum")
-                if (
-                    value is None
-                    or total is None
-                    or not isfinite(value)
-                    or not isfinite(total)
-                ):
+                if total is None or not isfinite(total):
+                    continue
+                reading = None
+                if ref != historical_ref and value is not None and isfinite(value):
+                    reading = Reading(value, row.get("last_reset"))
+                if reading is None and historical_ref is None:
                     continue
                 end = row["start"] + duration
                 interval_readings.setdefault(end, {})[ref] = RecordedReading(
-                    Reading(value, row.get("last_reset")), total
+                    reading, total
                 )
 
         # Energy uses the five-minute reading in place of its hourly counterpart.
@@ -161,9 +180,10 @@ def combine_statistics(
                     (
                         weights[ref] * row.reading.value
                         for ref, row in compared_readings.items()
+                        if row.reading is not None
                     ),
                 )
-                if compared_readings.keys() == weights.keys()
+                if historical_ref is None and compared_readings.keys() == weights.keys()
                 else None
             )
             if emit_statistic:
@@ -207,6 +227,7 @@ def combine_statistics(
                 weight=weights[ref],
             )
             for ref, row in latest.items()
+            if row.reading is not None
         },
         history_imported=False,
     )
@@ -448,65 +469,177 @@ def prepare_history(
     source_ids: dict[str, str],
     weights: SourceWeights,
     pending: EnergyState | None,
+    *,
+    previous_statistic: str | None = None,
+    replacement: bool = False,
 ) -> History | None:
-    """Read both series or confirm a previously committed import."""
+    """Prepare an import, using the output as the baseline only on replacement."""
+    if entity_id in source_ids.values() or previous_statistic == entity_id:
+        raise HomeAssistantError(f"{entity_id} cannot be both a source and an output")
+    if replacement:
+        if previous_statistic is not None:
+            raise HomeAssistantError("A replacement must use the output's own history")
+        previous_statistic = entity_id
     if (row := _last_target_row(recorder, entity_id)) is not None:
-        if pending is not None and all(
-            value is not None and isclose(value, pending["total"])
-            for value in (row.get("state"), row.get("sum"))
+        if (
+            pending is not None
+            and (not replacement or "continuation_sum" in pending)
+            and all(
+                value is not None
+                and isclose(value, pending.get("continuation_sum", pending["total"]))
+                for value in (row.get("state"), row.get("sum"))
+            )
         ):
             return None
-        raise HomeAssistantError(f"{entity_id} already has Recorder statistics")
+        if not replacement:
+            raise HomeAssistantError(f"{entity_id} already has Recorder statistics")
 
-    return _read_member_history(recorder, source_ids, weights)
+    if previous_statistic is None:
+        return _read_member_history(recorder, source_ids, weights)
+    if previous_statistic in source_ids.values():
+        raise HomeAssistantError("The current meter cannot continue its own history")
+    history = _read_member_history(
+        recorder,
+        source_ids | {previous_statistic: previous_statistic},
+        weights | {previous_statistic: 1},
+        historical_ref=previous_statistic,
+    )
+    if replacement and pending is not None and row is not None:
+        # A replacement can happen before Recorder compiles the last live change.
+        # Keep that change in the live checkpoint, outside the completed intervals.
+        previous_sum = row.get("sum")
+        if previous_sum is None:
+            raise HomeAssistantError(f"Missing energy sum for {entity_id}")
+        base = pending.get("continuation_base", pending["total"])
+        if not history.state["meters"] and history.state["total"] == previous_sum:
+            # With no imported change, keep all existing Recorder states intact.
+            history = History(continuation=True)
+            history.state["total"] = previous_sum
+        history.state["continuation_base"] = base
+        history.state["continuation_sum"] = history.state["total"]
+        history.state["total"] = fsum((history.state["total"], base, -previous_sum))
+    if replacement:
+        # Only the integration's own series may be both read and rewritten.
+        history.source_ids = frozenset(source_ids.values())
+    return history
+
+
+def _compatible_statistics(
+    recorder: Recorder, statistic_ids: set[str], kind: SensorDeviceClass
+) -> dict[str, int]:
+    """Resolve Recorder metadata for the requested units and aggregation type."""
+    converter, _ = MEASUREMENTS[kind]
+    metadata = get_metadata(recorder.hass, statistic_ids=statistic_ids)
+    return {
+        key: metadata_id
+        for key, (metadata_id, meta) in metadata.items()
+        if meta["unit_of_measurement"] in converter.VALID_UNITS
+        and meta["unit_class"] in (None, converter.UNIT_CLASS)
+        and (
+            meta["has_sum"]
+            if kind == SensorDeviceClass.ENERGY
+            else meta["mean_type"] == StatisticMeanType.ARITHMETIC
+        )
+    }
+
+
+def _completed_periods(
+    session: Session,
+) -> list[tuple[Literal["hour", "5minute"], datetime]]:
+    """Return the hourly and five-minute cutoffs from Recorder's completed runs."""
+    if (last_run := _last_compiled_interval(session)) is None:
+        return []
+    short_end = last_run + StatisticsShortTerm.duration
+    return [("hour", short_end.replace(minute=0)), ("5minute", short_end)]
+
+
+def has_recorded_history(
+    recorder: Recorder, statistic: str, kind: SensorDeviceClass
+) -> bool:
+    """Check for a recorded sum or mean, including for a removed entity."""
+    metadata = _compatible_statistics(recorder, {statistic}, kind)
+    if statistic not in metadata:
+        return False
+    with recorder.get_session() as session:
+        for period, end in _completed_periods(session):
+            table = Statistics if period == "hour" else StatisticsShortTerm
+            value = table.sum if kind == SensorDeviceClass.ENERGY else table.mean
+            reading = session.scalar(
+                select(value)
+                .where(
+                    table.metadata_id == metadata[statistic],
+                    table.start_ts < end.timestamp(),
+                    value.is_not(None),
+                )
+                .order_by(table.start_ts.desc())
+                .limit(1)
+            )
+            if reading is not None and isfinite(reading):
+                return True
+    return False
+
+
+def _read_statistics(
+    recorder: Recorder, statistic_ids: set[str], kind: SensorDeviceClass
+) -> list[dict[str, list[StatisticsRow]]]:
+    """Read both resolutions in kWh or W through the latest completed intervals."""
+    if not statistic_ids:
+        return []
+    compatible = _compatible_statistics(recorder, statistic_ids, kind)
+    if not compatible:
+        return []
+    converter, unit = MEASUREMENTS[kind]
+    with recorder.get_session() as session:
+        periods = _completed_periods(session)
+    return [
+        statistics_during_period(
+            recorder.hass,
+            _EPOCH,
+            end,
+            set(compatible),
+            period,
+            {converter.UNIT_CLASS: unit},
+            {"state", "sum", "last_reset"}
+            if kind == SensorDeviceClass.ENERGY
+            else {"mean", "min", "max"},
+        )
+        for period, end in periods
+    ]
 
 
 def _read_member_history(
     recorder: Recorder,
     source_ids: dict[str, str],
     weights: SourceWeights,
+    *,
+    historical_ref: str | None = None,
 ) -> History:
     """Build both series through Recorder's latest completed statistics run."""
     refs_by_id = {entity_id: ref for ref, entity_id in source_ids.items()}
-    if not refs_by_id:
-        return History()
-    metadata = get_metadata(recorder.hass, statistic_ids=set(refs_by_id))
-    compatible = {
-        key
-        for key, (_, meta) in metadata.items()
-        if meta["has_sum"]
-        and meta["unit_of_measurement"] in EnergyConverter.VALID_UNITS
-        and meta["unit_class"] in (None, EnergyConverter.UNIT_CLASS)
-    }
-    if not compatible:
-        return History()
-
-    with recorder.get_session() as session:
-        last_run = _last_compiled_interval(session)
-    if last_run is None:
-        return History()
-    short_end = last_run + StatisticsShortTerm.duration
-    hourly_end = short_end.replace(minute=0)
-    periods: list[tuple[Literal["hour", "5minute"], datetime]] = [
-        ("hour", hourly_end),
-        ("5minute", short_end),
-    ]
-    series = []
-    for period, end in periods:
-        rows = statistics_during_period(
-            recorder.hass,
-            _EPOCH,
-            end,
-            compatible,
-            period,
-            {"energy": _UNIT},
-            {"state", "sum", "last_reset"},
+    series = [
+        {refs_by_id[key]: values for key, values in rows.items()}
+        for rows in _read_statistics(
+            recorder, set(refs_by_id), SensorDeviceClass.ENERGY
         )
-        series.append({refs_by_id[key]: values for key, values in rows.items()})
+    ]
+    if historical_ref is not None and not any(
+        (total := row.get("sum")) is not None and isfinite(total)
+        for period_rows in series
+        for row in period_rows.get(historical_ref, ())
+    ):
+        raise HomeAssistantError(f"No recorded energy history for {historical_ref}")
+    if not series:
+        return History(source_ids=frozenset(refs_by_id))
     retention_start = dt_util.utcnow() - timedelta(days=recorder.keep_days)
-    return combine_statistics(
-        series[0], series[1], weights, state_since=retention_start.timestamp()
+    history = combine_statistics(
+        series[0],
+        series[1],
+        weights,
+        state_since=retention_start.timestamp(),
+        historical_ref=historical_ref,
     )
+    history.source_ids = frozenset(refs_by_id)
+    return history
 
 
 def rebuild_history(
@@ -555,6 +688,139 @@ def deviation_statistics_metadata(entity_id: str) -> StatisticMetaData:
     )
 
 
+def power_statistics_metadata(entity_id: str) -> StatisticMetaData:
+    """Describe a power continuation as an instantaneous measurement in watts."""
+    converter, unit = MEASUREMENTS[SensorDeviceClass.POWER]
+    return StatisticMetaData(
+        statistic_id=entity_id,
+        source="recorder",
+        name=None,
+        unit_of_measurement=unit,
+        unit_class=converter.UNIT_CLASS,
+        has_sum=False,
+        mean_type=StatisticMeanType.ARITHMETIC,
+    )
+
+
+def _power_samples(
+    recorder: Recorder, previous: str, current: str | None
+) -> list[tuple[float, float | None]]:
+    """Keep earlier readings up to the first new measurement in each interval."""
+    end = dt_util.utcnow()
+    with recorder.get_session() as session:
+        states = get_full_significant_states_with_session(
+            recorder.hass,
+            session,
+            end - timedelta(days=recorder.keep_days),
+            end,
+            entity_ids=[previous, current] if current else [previous],
+            include_start_time_state=False,
+            significant_changes_only=False,
+        )
+    intervals: dict[int, list[tuple[float, float | None]]] = {}
+    for source in (previous, current):
+        if source is None:
+            continue
+        samples: dict[int, list[tuple[float, float | None]]] = {}
+        for state in states.get(source, ()):
+            timestamp = state.last_updated_timestamp
+            reading = read_measurement(state, SensorDeviceClass.POWER)
+            # Startup placeholders before the first measurement must not mask
+            # readings from the preceding device.
+            if reading is None and not samples:
+                continue
+            samples.setdefault(floor(timestamp / _FIVE_MINUTES), []).append(
+                (timestamp, reading.value if reading else None)
+            )
+        for interval, readings in samples.items():
+            first = readings[0][0]
+            earlier = [
+                sample for sample in intervals.get(interval, ()) if sample[0] < first
+            ]
+            intervals[interval] = earlier + readings
+    return [sample for interval in sorted(intervals) for sample in intervals[interval]]
+
+
+def prepare_power_history(
+    recorder: Recorder,
+    entity_id: str,
+    previous: str | None,
+    current: str | None,
+    *,
+    retry: bool,
+    replacement: bool = False,
+) -> HistoryTarget | None:
+    """Prepare watts for import, preferring the current meter in shared intervals.
+
+    Only an explicit replacement may reuse the output's own history. Reapplying
+    the same intervals is safe because the current meter always takes priority.
+    """
+    if entity_id in (previous, current) or (current and current == previous):
+        raise HomeAssistantError("Power history requires distinct sources")
+    source_ids = frozenset(source for source in (previous, current) if source)
+    if replacement:
+        if previous is not None:
+            raise HomeAssistantError("A replacement must use the output's own history")
+        previous = entity_id
+    elif previous is None:
+        raise HomeAssistantError("Missing previous power statistic")
+    elif _last_target_row(recorder, entity_id) is not None:
+        if retry:
+            return None
+        raise HomeAssistantError(f"{entity_id} already has Recorder statistics")
+    sources = {previous, current} if current else {previous}
+    periods = _read_statistics(recorder, sources, SensorDeviceClass.POWER)
+    if not any(
+        (mean := row.get("mean")) is not None and isfinite(mean)
+        for rows in periods
+        for row in rows.get(previous, ())
+    ):
+        raise HomeAssistantError(f"No recorded power statistics for {previous}")
+
+    series = HistorySeries()
+    for rows, output in zip(periods, (series.hourly, series.short_term), strict=True):
+        intervals: dict[float, StatisticData] = {}
+        for source in (previous, current):
+            if source is None:
+                continue
+            for row in rows.get(source, ()):
+                mean = row.get("mean")
+                if mean is None or not isfinite(mean):
+                    continue
+                intervals[row["start"]] = StatisticData(
+                    start=dt_util.utc_from_timestamp(row["start"]),
+                    mean=mean,
+                    min=row.get("min"),
+                    max=row.get("max"),
+                )
+        output.extend(intervals[start] for start in sorted(intervals))
+    series.samples = _power_samples(recorder, previous, current)
+    return HistoryTarget(
+        power_statistics_metadata(entity_id),
+        SensorStateClass.MEASUREMENT,
+        series,
+        replacement,
+        source_ids,
+    )
+
+
+def import_power_history(
+    recorder: Recorder,
+    entity_id: str,
+    previous: str | None,
+    current: str | None,
+    *,
+    retry: bool,
+    replacement: bool = False,
+) -> None:
+    """Import or update a standalone power continuation."""
+    target = prepare_power_history(
+        recorder, entity_id, previous, current, retry=retry, replacement=replacement
+    )
+    if target is not None:
+        _commit_history(recorder, [target])
+
+
 def write_history(
     recorder: Recorder,
     entity_id: str,
@@ -562,43 +828,85 @@ def write_history(
     *,
     replace: bool = False,
     deviation_entity_id: str | None = None,
+    power: HistoryTarget | None = None,
 ) -> None:
-    """Commit eligible series together, preserving existing deviation on import."""
-    has_readings = bool(history.state["meters"])
-    if not replace and not has_readings:
-        return
-    if not replace and _last_target_row(recorder, entity_id) is not None:
-        raise HomeAssistantError(
-            f"{entity_id} acquired Recorder statistics during import"
+    """Commit energy and its associated power or deviation series together."""
+    has_readings = bool(
+        history.state["meters"] or history.energy.hourly or history.energy.short_term
+    )
+    targets: list[HistoryTarget] = []
+    if has_readings or (replace and not history.continuation):
+        if not replace and _last_target_row(recorder, entity_id) is not None:
+            raise HomeAssistantError(
+                f"{entity_id} acquired Recorder statistics during import"
+            )
+        targets.append(
+            HistoryTarget(
+                energy_statistics_metadata(entity_id),
+                SensorStateClass.TOTAL,
+                history.energy,
+                replace,
+                history.source_ids,
+            )
         )
-
-    targets = [
-        (energy_statistics_metadata(entity_id), SensorStateClass.TOTAL, history.energy)
-    ]
-    if deviation_entity_id is not None:
+    if power is not None:
+        targets.append(power)
+    if deviation_entity_id is not None and targets:
         record_deviation = is_entity_recorded(recorder.hass, deviation_entity_id)
         if replace or record_deviation:
             targets.append(
-                (
+                HistoryTarget(
                     deviation_statistics_metadata(deviation_entity_id),
                     SensorStateClass.MEASUREMENT,
                     history.deviation if record_deviation else HistorySeries(),
+                    replace,
+                    history.source_ids,
                 )
             )
+    if not targets:
+        return
+    _commit_history(
+        recorder,
+        targets,
+        energy_total=(
+            history.state.get("continuation_sum", history.state["total"])
+            if has_readings
+            else None
+        ),
+        include_energy_samples=history.continuation,
+    )
 
+
+def _commit_history(
+    recorder: Recorder,
+    targets: list[HistoryTarget],
+    *,
+    energy_total: float | None = None,
+    include_energy_samples: bool = False,
+) -> None:
+    """Commit only output series atomically and refresh Recorder caches."""
+    source_ids = set().union(*(target.source_ids for target in targets))
+    ids = {target.metadata["statistic_id"] for target in targets}
+    if ids & source_ids or len(ids) != len(targets):
+        raise HomeAssistantError("Overlapping source or output statistics")
     updated_states: set[str] = set()
     latest_statistics: dict[int, int | None] = {}
     with recorder.get_session() as session, session.begin():
         manager = recorder.statistics_meta_manager
-        existing = manager.get_many(
-            session, statistic_ids={meta["statistic_id"] for meta, _, _ in targets}
+        existing = manager.get_many(session, statistic_ids=ids)
+        last_run = (
+            _last_compiled_interval(session) if energy_total is not None else None
         )
-        last_run = _last_compiled_interval(session) if has_readings else None
-        for metadata, state_class, series in targets:
+        for target in targets:
+            metadata = target.metadata
+            state_class = target.state_class
+            series = target.series
+            replace = target.replace
             target_id = metadata["statistic_id"]
             metadata_id = existing[target_id][0] if target_id in existing else None
             if (
                 not replace
+                and metadata["unit_class"] == EnergyConverter.UNIT_CLASS
                 and state_class == SensorStateClass.MEASUREMENT
                 and _has_deviation_history(
                     recorder, session, target_id, metadata_id, series
@@ -606,10 +914,14 @@ def write_history(
             ):
                 continue
             if replace or (
-                state_class == SensorStateClass.MEASUREMENT and series.samples
+                series.samples
+                and (
+                    include_energy_samples
+                    or state_class == SensorStateClass.MEASUREMENT
+                )
             ):
                 _write_recorded_states(
-                    recorder, session, target_id, state_class, series.samples, replace
+                    recorder, session, metadata, state_class, series.samples, replace
                 )
                 updated_states.add(target_id)
 
@@ -624,13 +936,13 @@ def write_history(
             # Anchor live energy statistics at the last compiled interval.
             if (
                 state_class == SensorStateClass.TOTAL
+                and energy_total is not None
                 and last_run is not None
                 and (not short_term or short_term[-1]["start"] < last_run)
             ):
-                total = history.state["total"]
                 short_term = [
                     *short_term,
-                    StatisticData(start=last_run, state=total, sum=total),
+                    StatisticData(start=last_run, state=energy_total, sum=energy_total),
                 ]
             if series.hourly or short_term:
                 _, metadata_id = manager.update_or_add(session, metadata, existing)
@@ -638,7 +950,7 @@ def write_history(
                     session, metadata_id, series.hourly, short_term
                 )
 
-    if replace:
+    if any(target.replace for target in targets):
         recorder.states_manager.evict_purged_entity_ids(updated_states)
     if latest_statistics:
         cache = get_short_term_statistics_run_cache(recorder.hass)
@@ -712,12 +1024,13 @@ def _insert_statistics(
 def _write_recorded_states(
     recorder: Recorder,
     session: Session,
-    entity_id: str,
+    statistics_metadata: StatisticMetaData,
     state_class: SensorStateClass,
     samples: list[tuple[float, float | None]],
     replace: bool,
 ) -> None:
-    """Write synthetic kWh states and clear old rows when rebuilding."""
+    """Write normalized states and clear replaced rows within the transaction."""
+    entity_id = statistics_metadata["statistic_id"]
     metadata_id = recorder.states_meta_manager.get(entity_id, session, True)
     if replace and metadata_id is not None:
         # Clear old-state references before deleting rows on databases with
@@ -736,9 +1049,14 @@ def _write_recorded_states(
         session.flush()
         metadata_id = metadata.metadata_id
 
-    attributes = {ATTR_STATE_CLASS: state_class, ATTR_UNIT_OF_MEASUREMENT: _UNIT}
+    attributes = {
+        ATTR_STATE_CLASS: state_class,
+        ATTR_UNIT_OF_MEASUREMENT: statistics_metadata["unit_of_measurement"],
+    }
     if state_class == SensorStateClass.TOTAL:
         attributes[ATTR_DEVICE_CLASS] = SensorDeviceClass.ENERGY
+    elif statistics_metadata["unit_class"] == SensorDeviceClass.POWER:
+        attributes[ATTR_DEVICE_CLASS] = SensorDeviceClass.POWER
     encoded = json_bytes(attributes)
     attrs = encoded.decode()
     attrs_hash = StateAttributes.hash_shared_attrs_bytes(encoded)
