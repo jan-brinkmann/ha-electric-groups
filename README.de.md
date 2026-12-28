@@ -38,6 +38,14 @@ Ist das alte Gerät oder seine Integration schon entfernt, lass **Altes Gerät**
 
 Auf der neuen Geräteseite erscheint pro fortgeführter Messgröße ein zusätzlicher Sensor. Im Beispiel lauten die Entitäts-IDs bei freier Namenswahl `sensor.waschmaschine_energy` und `sensor.waschmaschine_power`. Electric Groups liest die Originalsensoren und ihre aufgezeichneten Daten nur aus.
 
+Jede Fortführung hat zusätzlich ein eigenes logisches Gerät unter **Einstellungen → Geräte & Dienste → Electric Groups**. Dort siehst du die aktuellen Messwerte und den Quellenstatus. Die Anzeigesensoren erzeugen keine eigenen Langzeitstatistiken. Für das Energie-Dashboard verwendest du den fortgeführten Energiesensor auf dem aktuellen Messgerät.
+
+Der Konfigurationslink unter **Geräteinformationen** öffnet die Ansicht **Gruppenmitglieder**. Sie zeigt die fortgeführten Werte und die Sensoren des aktuellen und der früheren Messgeräte. Über die Gerätenamen und Sensoren öffnest du die jeweiligen Seiten in Home Assistant. Für Energie kannst du den Verbrauch im gewählten Zeitraum vergleichen. Beim nächsten Zählerwechsel bleibt der Link erhalten.
+
+Unter **Frühere Messgeräte** siehst du die Sensoren, deren Historie übernommen wurde. Ihre Livewerte dienen dem Vergleich. Ist ein Gerät entfernt, zeigt die Übersicht seinen gespeicherten Namen, sofern bekannt, und die bisherigen Statistiken.
+
+Electric Groups ergänzt die Übersicht älterer Fortführungen beim Laden aus den gespeicherten Statistiken. Fehlen diese Angaben nach einem früheren Zählerwechsel, öffne das Zahnrad der Fortführung und wähle **Früheres Gerät für die Übersicht** oder die bisherige Statistik. Lass die aktuellen Sensoren ausgewählt. So ergänzt du die Übersicht ohne erneuten Import.
+
 - **Energie.** Die verfügbaren Stunden- und Fünf-Minuten-Statistiken beider Zähler werden addiert. Hat der alte Zähler 120 kWh und der neue bereits 8 kWh Verbrauch aufgezeichnet, startet der gemeinsame Sensor bei 128 kWh. Überschneiden sich die Zeiträume, zählt der Verbrauch beider Zähler. Ohne eigene Statistik dient der erste Messwert des neuen Zählers als Ausgangspunkt. Ab dem Import zählen nur noch Änderungen des aktuellen Zählers.
 - **Leistung.** Electric Groups übernimmt die noch vorhandenen Einzelmessungen und die Mittel-, Minimal- und Maximalwerte aus den Stunden- und Fünf-Minuten-Statistiken. Haben beide Zähler im selben Statistikintervall gemessen, gelten die Werte des aktuellen Zählers. Der Sensor zeigt dessen momentane Leistung in Watt. Fehlt der aktuelle Messwert, ist der Leistungssensor vorübergehend nicht verfügbar.
 

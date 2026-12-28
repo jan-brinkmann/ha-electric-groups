@@ -137,10 +137,16 @@
           "description": "Select a sensor on the new device for each measurement you already track. The continued sensors keep their entity IDs and histories. You can add another measurement with its previous statistic.",
           "data": {
             "name": "Shared name",
+            "previous_device": "Previous device for the overview",
             "previous_energy_statistic": "Previous energy statistic",
             "previous_power_statistic": "Previous power statistic",
             "current_energy_meter": "Current device's energy sensor",
             "current_power_meter": "Current device's power sensor"
+          },
+          "data_description": {
+            "previous_device": "Choose the previous device for the members overview. If it has been removed, select its previous statistic.",
+            "previous_energy_statistic": "For a measurement you already track, this only updates the overview.",
+            "previous_power_statistic": "For a measurement you already track, this only updates the overview."
           }
         }
       },
@@ -167,6 +173,7 @@
     "energy_continuation": {
       "entry_type": "Energy history",
       "initiate_flow": {
+        "user": "Continue energy history (legacy)",
         "reconfigure": "Edit continuation"
       },
       "step": {
@@ -175,9 +182,16 @@
           "description": "Select a sensor on the new device for each measurement you already track. The continued sensors keep their entity IDs and histories. You can add another measurement with its previous statistic.",
           "data": {
             "name": "Shared name",
+            "previous_device": "Previous device for the overview",
+            "previous_energy_statistic": "Previous energy statistic",
             "previous_power_statistic": "Previous power statistic",
             "current_energy_meter": "Current device's energy sensor",
             "current_power_meter": "Current device's power sensor"
+          },
+          "data_description": {
+            "previous_device": "Choose the previous device for the members overview. If it has been removed, select its previous statistic.",
+            "previous_energy_statistic": "For a measurement you already track, this only updates the overview.",
+            "previous_power_statistic": "For a measurement you already track, this only updates the overview."
           }
         }
       },
@@ -205,6 +219,7 @@
     "power_continuation": {
       "entry_type": "Power history",
       "initiate_flow": {
+        "user": "Continue power history (legacy)",
         "reconfigure": "Edit continuation"
       },
       "step": {
@@ -213,9 +228,16 @@
           "description": "Select a sensor on the new device for each measurement you already track. The continued sensors keep their entity IDs and histories. You can add another measurement with its previous statistic.",
           "data": {
             "name": "Shared name",
+            "previous_device": "Previous device for the overview",
             "previous_energy_statistic": "Previous energy statistic",
+            "previous_power_statistic": "Previous power statistic",
             "current_energy_meter": "Current device's energy sensor",
             "current_power_meter": "Current device's power sensor"
+          },
+          "data_description": {
+            "previous_device": "Choose the previous device for the members overview. If it has been removed, select its previous statistic.",
+            "previous_energy_statistic": "For a measurement you already track, this only updates the overview.",
+            "previous_power_statistic": "For a measurement you already track, this only updates the overview."
           }
         }
       },
@@ -373,6 +395,12 @@
       "continuation_power": {
         "name": "{name} Power"
       },
+      "energy_display": {
+        "name": "Energy (display)"
+      },
+      "power_display": {
+        "name": "Power (display)"
+      },
       "energy": {
         "name": "Energy"
       },
@@ -432,6 +460,7 @@
           "no_readings": "No readings available",
           "no_sources": "No sources configured",
           "missing_base": "No base power reading available",
+          "importing_history": "Importing power history",
           "inactive": "Measurement sensor inactive"
         },
         "state_attributes": {

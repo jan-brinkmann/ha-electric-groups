@@ -54,6 +54,7 @@ from .const import (
     CONF_DEVICES,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
+    CONF_METER_HISTORY,
     CONF_NAME_PREFIXES,
     CONF_ON_OFF_ENTITIES,
     CONF_POWER_THRESHOLDS,
@@ -87,11 +88,13 @@ from .sources import (
     ON_OFF_DOMAINS,
     PowerThreshold,
     SourceWeights,
+    continuation_meters,
     device_controls,
     device_sources,
     entity_reference,
     member_device_ids,
     member_power_entities,
+    meter_snapshot,
     source_class,
 )
 from .statistics import async_recorder_job, has_recorded_history
@@ -980,15 +983,19 @@ class ContinuationFlow(MeterFlow):
         suggested = dict(existing)
         registry = er.async_get(self.hass)
         sources = existing.get(CONF_SOURCES, {})
+        history = existing.get(CONF_METER_HISTORY, {})
+        if creating or any(len(meters) == 1 for meters in history.values()):
+            schema[prob.Optional(CONF_PREVIOUS_DEVICE)] = DeviceSelector(
+                {"entity": SENSOR_FILTERS}
+            )
         if creating:
-            for field in (CONF_PREVIOUS_DEVICE, CONF_CURRENT_DEVICE):
-                schema[prob.Optional(field)] = DeviceSelector(
-                    {"entity": SENSOR_FILTERS}
-                )
+            schema[prob.Optional(CONF_CURRENT_DEVICE)] = DeviceSelector(
+                {"entity": SENSOR_FILTERS}
+            )
         old_meters = self._async_device_meters(existing.get(CONF_PREVIOUS_DEVICE))
         current_meters = self._async_device_meters(existing.get(CONF_CURRENT_DEVICE))
         for kind, field in self._statistic_fields.items():
-            if sources.get(kind):
+            if sources.get(kind) and len(history.get(kind, ())) != 1:
                 continue
             if len(old_meters.get(kind, ())) > 1:
                 schema[prob.Optional(field)] = EntitySelector(
@@ -1112,7 +1119,9 @@ class ContinuationFlow(MeterFlow):
         }
         devices: set[str] = set()
         statistics: dict[str, str] = {}
+        recovered: dict[SensorDeviceClass, str] = {}
         old_sources = previous.get(CONF_SOURCES, {})
+        history = continuation_meters(self.hass, previous, self.group_type)
         old_device = user_input.get(CONF_PREVIOUS_DEVICE)
         current_device = user_input.get(CONF_CURRENT_DEVICE)
         old_meters = self._async_device_meters(old_device)
@@ -1133,7 +1142,11 @@ class ContinuationFlow(MeterFlow):
             ):
                 continue
             statistic = None
-            if not old_sources.get(kind):
+            missing_predecessor = len(history.get(kind, ())) == 1
+            if not old_sources.get(kind) or (
+                missing_predecessor
+                and (kind in old_meters or user_input.get(statistic_field))
+            ):
                 statistic = self._select_meter(
                     user_input, statistic_field, old_meters.get(kind, set()), errors
                 )
@@ -1158,6 +1171,8 @@ class ContinuationFlow(MeterFlow):
                     errors[statistic_field] = "same_meter"
                 elif old_device and statistic not in old_meters.get(kind, set()):
                     errors[statistic_field] = "invalid_statistic"
+                elif old_sources.get(kind):
+                    recovered[kind] = statistic
                 else:
                     statistics[kind] = statistic
 
@@ -1169,25 +1184,44 @@ class ContinuationFlow(MeterFlow):
             errors["base"] = "history_requires_recorder"
         if errors:
             return {}, errors
-        for kind, statistic in statistics.items():
+        # A registered device can still identify former sensors after Recorder
+        # has purged their statistics. Explicit statistic IDs must be verified.
+        to_check = statistics if old_device else statistics | recovered
+        for kind, statistic in to_check.items():
             if not await self._async_has_history(statistic, kind):
                 errors[self._statistic_fields[kind]] = "invalid_statistic"
+        if errors:
+            return {}, errors
 
+        changed = [
+            kind for kind in MEASUREMENTS if sources[kind] != old_sources.get(kind, {})
+        ]
+        # A missing predecessor is display metadata only. Never feed it into a
+        # new import or replace a previously completed history request.
+        for kind, statistic in recovered.items():
+            history[kind].insert(0, meter_snapshot(self.hass, statistic))
+        if not changed:
+            data = dict(previous) | {CONF_NAME: name}
+            if recovered:
+                data[CONF_METER_HISTORY] = history
+            return data, errors
+
+        # Import inputs are per request. Keep the meter list for the overview
+        # independently so a replacement can use the output as its own baseline.
+        for kind in changed:
+            if kind in statistics:
+                history[kind] = [meter_snapshot(self.hass, statistics[kind])]
+            history[kind].append(meter_snapshot(self.hass, next(iter(sources[kind]))))
         data = {
             CONF_NAME: name,
             CONF_SOURCES: sources,
             CONF_IMPORT_HISTORY: True,
             CONF_PREVIOUS_STATISTICS: statistics,
+            CONF_METER_HISTORY: history,
         }
         if previous:
-            changed = [
-                kind for kind in MEASUREMENTS if sources[kind] != old_sources[kind]
-            ]
-            if changed:
-                data[CONF_CHANGED_METERS] = changed
-                data[CONF_HISTORY_REBUILD_ID] = uuid4().hex
-            else:
-                data = dict(previous) | {CONF_NAME: name}
+            data[CONF_CHANGED_METERS] = changed
+            data[CONF_HISTORY_REBUILD_ID] = uuid4().hex
         return data, errors
 
     async def _async_has_history(self, statistic: str, kind: SensorDeviceClass) -> bool:

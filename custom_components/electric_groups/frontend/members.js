@@ -30,6 +30,13 @@ const messages = {
     back: "Back to group device",
     groupTypes: { sum: "Sum group", difference: "Difference group" },
     groupValues: "Group readings",
+    continuationValues: "Continued readings",
+    currentMeter: "Current meter",
+    previousMeters: "Previous meters",
+    missingPrevious: "You can add the previous device or statistic in Edit continuation.",
+    removedDevice: "Removed",
+    archived: "Statistics only",
+    continuationNote: "The energy reading includes consumption from previous meters.",
     base: "Base device",
     members: "Group members",
     sensors: "Sensors without a device",
@@ -38,6 +45,7 @@ const messages = {
     measurement: "Measurement",
     reading: "Reading",
     calculation: "Calculation",
+    role: "Role",
     unavailable: "Unavailable",
     autoRefresh: "Update automatically",
     energyPeriod: "Energy period",
@@ -89,6 +97,8 @@ const messages = {
       add: "Added",
       subtract: "Subtracted",
       inactive: "Excluded from calculation",
+      current: "Current reading",
+      previous: "Historical source",
     },
     issues: { missing: "Reading unavailable", pending: "Awaiting a meter report" },
     detectionIssues: {
@@ -105,6 +115,13 @@ const messages = {
     back: "Zurück zum Gruppengerät",
     groupTypes: { sum: "Summengruppe", difference: "Differenzgruppe" },
     groupValues: "Gruppenwerte",
+    continuationValues: "Fortgeführte Messwerte",
+    currentMeter: "Aktuelles Messgerät",
+    previousMeters: "Frühere Messgeräte",
+    missingPrevious: "Du kannst das frühere Gerät oder die Statistik über das Zahnrad der Fortführung ergänzen.",
+    removedDevice: "Entfernt",
+    archived: "Nur Statistik",
+    continuationNote: "Der Energiewert enthält auch den Verbrauch der früheren Zähler.",
     base: "Basisgerät",
     members: "Gruppenmitglieder",
     sensors: "Sensoren ohne Gerät",
@@ -113,6 +130,7 @@ const messages = {
     measurement: "Messgröße",
     reading: "Messwert",
     calculation: "Berechnung",
+    role: "Rolle",
     unavailable: "Nicht verfügbar",
     autoRefresh: "Automatisch aktualisieren",
     energyPeriod: "Zeitraum für den Energieverbrauch",
@@ -164,6 +182,8 @@ const messages = {
       add: "Wird addiert",
       subtract: "Wird abgezogen",
       inactive: "Ohne Beitrag zur Berechnung",
+      current: "Aktueller Messwert",
+      previous: "Historische Quelle",
     },
     issues: {
       missing: "Messwert fehlt",
@@ -295,6 +315,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #periodRetry;
   #periodTimer;
   #limitEnergyDecimals;
+  #precisionSwitch;
   #onlyActive;
   #onlyPositiveEnergy;
   #sortBy;
@@ -412,6 +433,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         .sensor-issue { display: block; margin-block-start: .15rem; }
         .sensor-issue[hidden] { display: none; }
         .reading-switches { display: flex; flex-wrap: wrap; column-gap: 1.5rem; }
+        .reading-switch[hidden] { display: none; }
         .sort-controls, .energy-period-controls {
           display: flex;
           flex-wrap: wrap;
@@ -637,14 +659,16 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const {
       group,
       group_type: groupType,
+      continuation,
       group_entities: groupEntities,
       unit_conversions: unitConversions,
       name_prefixes: namePrefixes,
       base,
       members,
       sensors,
+      previous_meters: previousMeters = [],
     } = request.displayedGroup;
-    if (!this.#tables) this.#appendOverviewHeader(groupType, text);
+    if (!this.#tables) this.#appendOverviewHeader(groupType, text, continuation);
     this.#title.data = group.name;
     this.#syncPeriodEnergy(request);
     this.#tables.replaceChildren();
@@ -656,7 +680,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
     if (groupEntities && Object.keys(groupEntities).length) {
       const table = this.#appendTable(
-        text.groupValues, [text.measurement, text.reading],
+        continuation ? text.continuationValues : text.groupValues,
+        [text.measurement, text.reading],
       );
       const body = table.createTBody();
       for (const [measurement, entityId] of Object.entries(groupEntities)) {
@@ -671,7 +696,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         const note = document.createElement("p");
         note.className = "energy-note";
         note.textContent = [
-          groupEntities.energy && text.energyNote,
+          groupEntities.energy && (continuation ? text.continuationNote : text.energyNote),
           groupEntities.deviation && text.deviationNote,
         ].filter(Boolean).join(" ");
         this.#tables.append(note);
@@ -697,11 +722,11 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       sections.push({ id: sensor.entity_id, sensors: [sensor] });
     }
     // Apply current prefix settings even if the displayed readings are paused.
-    const ordered = this.#orderedSections(
+    const ordered = continuation ? sections : this.#orderedSections(
       sections, request, request.group?.name_prefixes ?? namePrefixes,
     );
     const membersTable = this.#appendSources(
-      text.members,
+      continuation ? text.currentMeter : text.members,
       ordered.filter(({ device }) => device),
       text,
       { emptyText: standalone.length ? undefined : text.empty, filterMembers: true },
@@ -722,11 +747,16 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     if (inactive.length) {
       this.#appendSources(text.inactiveSensors, [{ sensors: inactive }], text);
     }
+    if (continuation) {
+      this.#appendSources(text.previousMeters, previousMeters, text, {
+        emptyText: text.missingPrevious,
+      });
+    }
     this.#updateReadings(this.#displayedStates);
   }
 
   /** Mount the navigation and controls for the current group page. */
-  #appendOverviewHeader(groupType, text) {
+  #appendOverviewHeader(groupType, text, continuation) {
     const header = document.createElement("header");
     header.className = "page-header";
     const back = document.createElement("button");
@@ -756,7 +786,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#main.replaceChildren(header);
     this.#appendReadingSwitches(text);
     this.#appendEnergyPeriod(text);
-    this.#appendSortControls(text);
+    if (!continuation) this.#appendSortControls(text);
     this.#tables = document.createElement("div");
     this.#main.append(this.#tables);
   }
@@ -785,6 +815,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         this.#updateReadings();
       },
     );
+    this.#precisionSwitch = switches.lastElementChild;
     this.#activeFilter = document.createElement("div");
     this.#activeFilter.hidden = true;
     this.#onlyActive = this.#appendSwitch(
@@ -921,11 +952,14 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
   /** Sync the energy filter and snapshot with the period and displayed meters. */
   #syncPeriodEnergy(request, resort = false) {
-    const { group_entities: groupEntities, sensors } = request.displayedGroup;
-    const energyIds = sensors.filter(({ measurement }) => measurement === "energy")
+    const { group_entities: groupEntities, sensors, previous_meters: previousMeters = [] } =
+      request.displayedGroup;
+    const metersToShow = [...sensors, ...previousMeters.flatMap((section) => section.sensors)];
+    const energyIds = metersToShow.filter(({ measurement }) => measurement === "energy")
       .map(({ entity_id: id }) => id);
     if (groupEntities?.energy) energyIds.push(groupEntities.energy);
     this.#periodControls.hidden = !energyIds.length;
+    this.#precisionSwitch.hidden = !energyIds.length;
     const previous = request.energy;
     const period = this.#energyPeriod;
     const query = { period };
@@ -940,8 +974,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       query.start_date = startDate;
       query.end_date = endDate;
     }
-    this.#energyFilter.hidden = !energyIds.length || period === "all";
-    if (this.#energyFilter.hidden || request.dateError) {
+    const showPeriod = energyIds.length && period !== "all";
+    this.#energyFilter.hidden = !showPeriod || request.displayedGroup.continuation;
+    if (!showPeriod || request.dateError) {
       clearTimeout(this.#periodTimer);
       request.energy = undefined;
       this.#updatePeriodStatus(request);
@@ -1230,9 +1265,10 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #appendSources(title, sections, text, { emptyText, filterMembers = false } = {}) {
     if (!sections.length && !emptyText) return;
 
-    const showEntityNames = sections.some(({ device }) => !device);
-    const firstColumn = showEntityNames ? text.entity : text.measurement;
-    const columns = [firstColumn, text.reading, text.calculation];
+    const standaloneOnly = sections.length > 0 && sections.every(({ device }) => !device);
+    const firstColumn = standaloneOnly ? text.entity : text.measurement;
+    const role = this.#request.displayedGroup.continuation ? text.role : text.calculation;
+    const columns = [firstColumn, text.reading, role];
     const table = this.#appendTable(title, columns);
     if (!sections.length) {
       const cell = table.createTBody().insertRow().insertCell();
@@ -1247,7 +1283,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         const label = document.createElement("th");
         label.scope = "rowgroup";
         label.colSpan = columns.length;
-        const link = this.#deviceLink(device);
+        const link = device.id ? this.#deviceLink(device)
+          : document.createTextNode(`${device.name} (${text.removedDevice})`);
         const member = { element: body, deviceId: device.id, sensors };
         if (filterMembers && this.#countEntityId) {
           const heading = document.createElement("div");
@@ -1270,7 +1307,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       }
       for (const sensor of sensors) {
         const row = body.insertRow();
-        this.#appendSensor(row, sensor, text, showEntityNames);
+        this.#appendSensor(row, sensor, text, !device);
         if (filterMembers && !device) rows.push({ element: row, sensors: [sensor] });
       }
     }
@@ -1327,12 +1364,15 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
   /** Label device sensors by measurement and standalone sensors by entity name. */
   #appendSensor(row, sensor, text, showEntityNames) {
-    const { entity_id: entityId, registered, measurement, role, issue } = sensor;
+    const { entity_id: entityId, name, registered, measurement, role, issue } = sensor;
     const state = this.#displayedStates[entityId];
     const measurementName = text.measurements[measurement];
-    const label = showEntityNames ? this.#sensorName(sensor) : measurementName;
+    const archived = role === "previous" && !registered;
+    const label = showEntityNames
+      ? (archived ? name || entityId : this.#sensorName(sensor))
+      : measurementName;
     const header = this.#appendEntityHeader(
-      row, entityId, measurement, label, Boolean(state || registered),
+      row, entityId, measurement, label, !archived && Boolean(state || registered),
     );
     if (showEntityNames) {
       const kind = document.createElement("small");
@@ -1340,7 +1380,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       header.append(kind);
     }
     this.#appendReading(
-      row, entityId, measurement, issue === "missing" ? "—" : text.unavailable,
+      row, entityId, measurement, issue === "missing" ? "—" : text.unavailable, archived,
     );
     const calculation = row.insertCell();
     calculation.textContent = text.roles[role];
@@ -1353,11 +1393,11 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   }
 
   /** Register a reading cell and the display unit for its measurement. */
-  #appendReading(row, entityId, measurement, unavailable) {
+  #appendReading(row, entityId, measurement, unavailable, archived = false) {
     const cell = row.insertCell();
     cell.className = "reading";
     const conversion = this.#unitConversions?.[measurement === "deviation" ? "energy" : measurement];
-    this.#readings.push({ cell, entityId, measurement, conversion, unavailable });
+    this.#readings.push({ cell, entityId, measurement, conversion, unavailable, archived });
   }
 
   /** Read the period total or live state, returning null when statistics cannot give a change. */
@@ -1372,8 +1412,12 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #updateReadings(states, previousStates) {
     if (states) this.#displayedStates = states;
     const energy = this.#request?.energy;
-    for (const { cell, entityId, measurement, conversion, unavailable } of this.#readings) {
+    for (const { cell, entityId, measurement, conversion, unavailable, archived } of this.#readings) {
       const recorded = measurement === "energy" && this.#energyPeriod !== "all";
+      if (archived && !recorded) {
+        cell.textContent = this.#request.text.archived;
+        continue;
+      }
       if (previousStates && (recorded || previousStates[entityId] === states[entityId])) continue;
       const value = this.#readingValue(entityId, measurement, conversion);
       if (value === null) {

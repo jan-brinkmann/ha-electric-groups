@@ -38,6 +38,14 @@ If you already removed the old device or its integration, leave **Old device** b
 
 One additional sensor appears on the new device page for each continued measurement. In this example, the entity IDs are `sensor.washing_machine_energy` and `sensor.washing_machine_power` if those IDs are available. Electric Groups uses the original sensors and their recorded data as read-only sources.
 
+Each continuation also has its own virtual device under **Settings → Devices & services → Electric Groups**. It shows live readings and source status. The display sensors have no separate long-term statistics. Use the continued energy sensor on the current meter for the Energy Dashboard.
+
+The configuration link under **Device info** opens the **Group members** overview. It shows the continued readings and the sensors on the current and previous meters. Select a device name or sensor to open it in Home Assistant. For energy, you can compare consumption over the selected period. The link stays the same when you replace the meter again.
+
+**Previous meters** lists sensors whose history was imported. Their live readings are shown for comparison. If a device has been removed, the overview shows its saved name when known and the previous statistics.
+
+Electric Groups restores the overview for older continuations from saved statistics when it loads. If a previous meter change cleared those details, open the continuation's settings and select **Previous device for the overview** or the previous statistic. Keep the current sensors selected to update the overview without importing history again.
+
 - **Energy.** Electric Groups adds the available hourly and five-minute statistics from both meters. If the old meter recorded 120 kWh and the new meter has already recorded 8 kWh, the combined sensor starts at 128 kWh. If the periods overlap, consumption from both meters counts. If the new meter has no statistics yet, its first reading sets the baseline. After the import, only changes from the current meter count.
 - **Power.** Electric Groups imports retained readings and the mean, minimum and maximum values from hourly and five-minute statistics. If both meters recorded data in the same interval, the current meter's values take priority for that interval. The sensor displays the current meter's power in watts. It becomes unavailable when the current reading is missing.
 

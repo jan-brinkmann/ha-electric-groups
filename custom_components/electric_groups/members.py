@@ -1,6 +1,7 @@
 """Expose a group's configured members to its Home Assistant panel."""
 
 from datetime import date, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
@@ -23,6 +24,7 @@ from .const import (
     CONF_NAME_PREFIXES,
     CONF_POWER_THRESHOLDS,
     CONF_SOURCES,
+    CONTINUATIONS,
     DEVIATION,
     DOMAIN,
     ENTITY_FIELDS,
@@ -36,7 +38,7 @@ from .name_prefixes import (
     async_load_default_name_prefixes,
 )
 from .source_status import source_status_signal
-from .sources import SourceWeights, member_device_ids
+from .sources import SourceWeights, continuation_meters, member_device_ids
 from .statistics import async_wait_for_recorder, read_period_energy
 
 if TYPE_CHECKING:
@@ -68,7 +70,7 @@ _UNIT_CONVERSIONS = {
     for kind, (converter, target_unit) in MEASUREMENTS.items()
 }
 
-type SensorRole = Literal["base", "add", "subtract", "inactive"]
+type SensorRole = Literal["base", "add", "subtract", "inactive", "current", "previous"]
 
 
 class MemberSensor(TypedDict):
@@ -83,11 +85,21 @@ class MemberSensor(TypedDict):
     issue: Literal["missing", "pending"] | None
 
 
+class PreviousMeter(TypedDict):
+    """Group historical sensors by device, with a link only for registered devices."""
+
+    device: dict[str, str | None] | None
+    sensors: list[MemberSensor]
+
+
 async def async_register_members_panel(hass: HomeAssistant, _component: str) -> None:
     """Load prefix defaults and register the admin-only panel and commands."""
     await async_load_default_name_prefixes(hass)
     component = Path(__file__).parent
     module = component / "frontend" / "members.js"
+    # Give changed JavaScript a new module URL even in an existing browser session.
+    content = await hass.async_add_executor_job(module.read_bytes)
+    module_url = f"{_MODULE_URL}?v={sha256(content).hexdigest()[:12]}"
     icon = component / "brand" / "icon@2x.png"
     await hass.http.async_register_static_paths(
         [
@@ -101,7 +113,7 @@ async def async_register_members_panel(hass: HomeAssistant, _component: str) -> 
         hass,
         frontend_url_path=MEMBERS_PANEL_PATH,
         webcomponent_name=_PANEL_COMPONENT,
-        module_url=_MODULE_URL,
+        module_url=module_url,
         require_admin=True,
     )
 
@@ -135,11 +147,13 @@ def _async_base_device(
     return None
 
 
-def _sensor_role(weight: int | None, is_difference: bool) -> SensorRole:
+def _sensor_role(weight: int | None, group_type: str) -> SensorRole:
     """Translate a configured weight into the sensor's role in the group."""
     if weight is None:
         return "inactive"
-    if not is_difference:
+    if group_type in CONTINUATIONS:
+        return "current"
+    if group_type != GROUP_DIFFERENCE:
         return "add"
     return "base" if weight > 0 else "subtract"
 
@@ -152,7 +166,6 @@ def _async_member_sensors(
     sensors: list[MemberSensor] = []
     storage = getattr(entry, "runtime_data", None)
     statuses = storage.source_statuses if storage is not None else {}
-    is_difference = group.subentry_type == GROUP_DIFFERENCE
     for field, kind in ENTITY_FIELDS.items():
         status = statuses.get((group.subentry_id, kind))
         missing = set(status.missing_sources) if status else set()
@@ -181,11 +194,56 @@ def _async_member_sensors(
                     name=(entity.name or entity.original_name) if entity else None,
                     registered=entity is not None,
                     measurement=kind,
-                    role=_sensor_role(weights.get(entity_id), is_difference),
+                    role=_sensor_role(weights.get(entity_id), group.subentry_type),
                     issue=issue,
                 )
             )
     return sensors
+
+
+@callback
+def _async_previous_meters(
+    hass: HomeAssistant, group: ConfigSubentry
+) -> list[PreviousMeter]:
+    """Show earlier sources without adding them to the live calculation."""
+    devices = dr.async_get(hass)
+    entities = er.async_get(hass)
+    sections: dict[str | None, PreviousMeter] = {}
+    history = continuation_meters(hass, group.data, group.subentry_type)
+    for kind, meters in history.items():
+        for meter in reversed(meters[:-1]):
+            entity_id = meter["entity_id"]
+            if not entity_id:
+                continue
+            device_id = meter["device_id"]
+            if device_id not in sections:
+                device = (
+                    devices.async_get(device_id, include_composite_devices=False)
+                    if device_id
+                    else None
+                )
+                details = None
+                if device is not None:
+                    details = _device_details(device)
+                elif meter["device_name"]:
+                    details = {"id": None, "name": meter["device_name"]}
+                sections[device_id] = PreviousMeter(device=details, sensors=[])
+            sensors = sections[device_id]["sensors"]
+            if any(sensor["entity_id"] == entity_id for sensor in sensors):
+                continue
+            registry_id = meter["registry_id"]
+            sensors.append(
+                MemberSensor(
+                    entity_id=entity_id,
+                    device_id=device_id,
+                    name=meter["name"],
+                    registered=bool(registry_id and entities.async_get(registry_id)),
+                    measurement=kind,
+                    role="previous",
+                    issue=None,
+                )
+            )
+    return list(sections.values())
 
 
 @callback
@@ -212,9 +270,18 @@ def _async_members(
         if (member := devices.async_get(device_id, include_composite_devices=False))
         is not None
     ]
+    continuation = group.subentry_type in CONTINUATIONS
     return {
         "group": _device_details(device),
         "group_type": group.subentry_type,
+        **(
+            {
+                "continuation": True,
+                "previous_meters": _async_previous_meters(hass, group),
+            }
+            if continuation
+            else {}
+        ),
         "unit_conversions": _UNIT_CONVERSIONS,
         "name_prefixes": entry.options.get(
             CONF_NAME_PREFIXES, hass.data[DATA_DEFAULT_NAME_PREFIXES]
@@ -222,6 +289,7 @@ def _async_members(
         "group_entities": {
             kind: entity_id
             for kind in (*MEASUREMENTS, DEVIATION, ACTIVE_DEVICES)
+            if not continuation or group.data[CONF_SOURCES].get(kind)
             if (
                 entity_id := entities.async_get_entity_id(
                     "sensor", DOMAIN, f"{group.subentry_id}_{kind}"
@@ -241,7 +309,8 @@ def _async_members(
             {
                 sensor["entity_id"]
                 for sensor in sensors
-                if sensor["device_id"] is None and sensor["role"] in ("add", "subtract")
+                if sensor["device_id"] is None
+                and sensor["role"] in ("add", "subtract", "current")
             }
         ),
         "inactive_entities": sorted(
@@ -258,50 +327,80 @@ def _async_subscribe_members(
     msg_id: int,
     entry: ElectricGroupsEntry,
     group: ConfigSubentry,
-    device: dr.DeviceEntry,
 ) -> None:
     """Publish roster, source status, count link, and prefix changes."""
     group_id = group.subentry_id
+    devices = dr.async_get(hass)
     entities = er.async_get(hass)
     count_unique_id = f"{group_id}_{ACTIVE_DEVICES}"
     displayed_devices: set[str] = set()
+    previous_entities: set[str] = set()
 
     @callback
     def send_members(_event: Event | None = None) -> None:
         """Publish the current overview or signal that the group was removed."""
         current = entry.subentries.get(group_id)
-        overview = _async_members(hass, entry, current, device) if current else None
+        current_device = devices.async_get_device_by_identifier(
+            (DOMAIN, group_id), entry.entry_id
+        )
+        overview = (
+            _async_members(hass, entry, current, current_device)
+            if current and current_device
+            else None
+        )
         displayed_devices.clear()
+        previous_entities.clear()
         if overview is not None:
+            displayed_devices.add(overview["group"]["id"])
             displayed_devices.update(member["id"] for member in overview["members"])
             if (base := overview["base"]) is not None:
                 displayed_devices.add(base["id"])
+            for section in overview.get("previous_meters", ()):
+                if (device := section["device"]) and device["id"]:
+                    displayed_devices.add(device["id"])
+                previous_entities.update(
+                    sensor["entity_id"] for sensor in section["sensors"]
+                )
         connection.send_event(msg_id, overview)
 
     @callback
     def entity_updated(data: er.EventEntityRegistryUpdatedData) -> bool:
-        """Match count link updates and reassignment of the group's selected meters."""
-        if data["action"] != "update":
-            return False
+        """Track renamed continuation outputs and reassigned member meters."""
         entity_id = data["entity_id"]
+        if data["action"] != "update":
+            return entity_id in previous_entities
         old_entity_id = data.get("old_entity_id")
         changes = data["changes"]
+        if (old_entity_id or entity_id) in previous_entities:
+            return (
+                old_entity_id is not None or "device_id" in changes or "name" in changes
+            )
         if (
             old_entity_id is not None or "disabled_by" in changes
         ) and entity_id == entities.async_get_entity_id(
             "sensor", DOMAIN, count_unique_id
         ):
             return True
+        current = entry.subentries.get(group_id)
+        if current is None:
+            return False
+        entity = entities.async_get(entity_id)
+        renamed_meter = (
+            old_entity_id is not None and current.subentry_type in CONTINUATIONS
+        )
         if (
-            "device_id" not in changes
-            or (current := entry.subentries.get(group_id)) is None
+            renamed_meter
+            and entity is not None
+            and entity.config_subentry_id == group_id
         ):
+            return True
+        if "device_id" not in changes and not renamed_meter:
             return False
 
         refs = {entity_id}
         if old_entity_id is not None:
             refs.add(old_entity_id)
-        if (entity := entities.async_get(entity_id)) is not None:
+        if entity is not None:
             refs.add(entity.id)
         return any(
             not refs.isdisjoint(current.data[CONF_SOURCES][kind])
@@ -313,9 +412,15 @@ def _async_subscribe_members(
         )
 
     @callback
-    def device_removed(data: dr.EventDeviceRegistryUpdatedData) -> bool:
-        """Match removals of devices that the overview currently displays."""
-        return data["action"] == "remove" and data["device_id"] in displayed_devices
+    def device_changed(data: dr.EventDeviceRegistryUpdatedData) -> bool:
+        """Refresh links after a displayed device is renamed or removed."""
+        return data["device_id"] in displayed_devices and (
+            data["action"] == "remove"
+            or (
+                data["action"] == "update"
+                and ("name" in data["changes"] or "name_by_user" in data["changes"])
+            )
+        )
 
     disconnect = [
         async_dispatcher_connect(
@@ -334,7 +439,7 @@ def _async_subscribe_members(
         hass.bus.async_listen(
             dr.EVENT_DEVICE_REGISTRY_UPDATED,
             send_members,
-            event_filter=device_removed,
+            event_filter=device_changed,
         )
     )
     disconnect.append(
@@ -389,7 +494,7 @@ def _async_websocket_members(
         return
     entry, group, device = configured
     if msg["subscribe"]:
-        _async_subscribe_members(hass, connection, msg["id"], entry, group, device)
+        _async_subscribe_members(hass, connection, msg["id"], entry, group)
     else:
         connection.send_result(msg["id"], _async_members(hass, entry, group, device))
 

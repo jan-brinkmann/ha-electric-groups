@@ -137,10 +137,16 @@
           "description": "Wähle für jede bisher fortgeführte Messgröße den Sensor des neuen Geräts. Die fortgeführten Sensoren behalten ihre Entitäts-IDs und Historien. Du kannst eine weitere Messgröße mit ihrer bisherigen Statistik ergänzen.",
           "data": {
             "name": "Gemeinsamer Name",
+            "previous_device": "Früheres Gerät für die Übersicht",
             "previous_energy_statistic": "Bisherige Energiestatistik",
             "previous_power_statistic": "Bisherige Leistungsstatistik",
             "current_energy_meter": "Energiesensor des aktuellen Geräts",
             "current_power_meter": "Leistungssensor des aktuellen Geräts"
+          },
+          "data_description": {
+            "previous_device": "Wähle das frühere Gerät für die Mitgliederübersicht. Ist es entfernt, wähle die bisherige Statistik.",
+            "previous_energy_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
+            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht."
           }
         }
       },
@@ -167,6 +173,7 @@
     "energy_continuation": {
       "entry_type": "Energiehistorie",
       "initiate_flow": {
+        "user": "Energiehistorie fortführen (Altversion)",
         "reconfigure": "Fortführung bearbeiten"
       },
       "step": {
@@ -175,9 +182,16 @@
           "description": "Wähle für jede bisher fortgeführte Messgröße den Sensor des neuen Geräts. Die fortgeführten Sensoren behalten ihre Entitäts-IDs und Historien. Du kannst eine weitere Messgröße mit ihrer bisherigen Statistik ergänzen.",
           "data": {
             "name": "Gemeinsamer Name",
+            "previous_device": "Früheres Gerät für die Übersicht",
+            "previous_energy_statistic": "Bisherige Energiestatistik",
             "previous_power_statistic": "Bisherige Leistungsstatistik",
             "current_energy_meter": "Energiesensor des aktuellen Geräts",
             "current_power_meter": "Leistungssensor des aktuellen Geräts"
+          },
+          "data_description": {
+            "previous_device": "Wähle das frühere Gerät für die Mitgliederübersicht. Ist es entfernt, wähle die bisherige Statistik.",
+            "previous_energy_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
+            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht."
           }
         }
       },
@@ -205,6 +219,7 @@
     "power_continuation": {
       "entry_type": "Leistungshistorie",
       "initiate_flow": {
+        "user": "Leistungshistorie fortführen (Altversion)",
         "reconfigure": "Fortführung bearbeiten"
       },
       "step": {
@@ -213,9 +228,16 @@
           "description": "Wähle für jede bisher fortgeführte Messgröße den Sensor des neuen Geräts. Die fortgeführten Sensoren behalten ihre Entitäts-IDs und Historien. Du kannst eine weitere Messgröße mit ihrer bisherigen Statistik ergänzen.",
           "data": {
             "name": "Gemeinsamer Name",
+            "previous_device": "Früheres Gerät für die Übersicht",
             "previous_energy_statistic": "Bisherige Energiestatistik",
+            "previous_power_statistic": "Bisherige Leistungsstatistik",
             "current_energy_meter": "Energiesensor des aktuellen Geräts",
             "current_power_meter": "Leistungssensor des aktuellen Geräts"
+          },
+          "data_description": {
+            "previous_device": "Wähle das frühere Gerät für die Mitgliederübersicht. Ist es entfernt, wähle die bisherige Statistik.",
+            "previous_energy_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
+            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht."
           }
         }
       },
@@ -373,6 +395,12 @@
       "continuation_power": {
         "name": "{name} Leistung"
       },
+      "energy_display": {
+        "name": "Energie (Anzeige)"
+      },
+      "power_display": {
+        "name": "Leistung (Anzeige)"
+      },
       "energy": {
         "name": "Energie"
       },
@@ -432,6 +460,7 @@
           "no_readings": "Keine Messwerte verfügbar",
           "no_sources": "Keine Quellen konfiguriert",
           "missing_base": "Kein Basis-Leistungswert verfügbar",
+          "importing_history": "Leistungshistorie wird übernommen",
           "inactive": "Messsensor inaktiv"
         },
         "state_attributes": {

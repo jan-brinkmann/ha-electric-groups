@@ -25,11 +25,15 @@ from .const import (
     ATTR_HISTORY_REBUILD_ID,
     CONF_BASE_DEVICE,
     CONF_DEVICES,
+    CONF_METER_HISTORY,
     CONF_POWER_ENTITIES,
+    CONF_PREVIOUS_STATISTIC,
+    CONF_PREVIOUS_STATISTICS,
     CONF_SOURCES,
     CONTINUATIONS,
     DOMAIN,
     ENTITY_FIELDS,
+    LEGACY_CONTINUATIONS,
     MEASUREMENTS,
 )
 
@@ -50,6 +54,86 @@ ON_OFF_DOMAINS = frozenset(
 )
 
 type SourceWeights = dict[str, int]
+
+
+class MeterSnapshot(TypedDict):
+    """Keep enough registry information to identify a meter after its removal."""
+
+    registry_id: str | None
+    entity_id: str | None
+    name: str | None
+    device_id: str | None
+    device_name: str | None
+
+
+type MeterHistory = dict[SensorDeviceClass, list[MeterSnapshot]]
+
+
+@callback
+def meter_snapshot(
+    hass: HomeAssistant, ref: str, previous: MeterSnapshot | None = None
+) -> MeterSnapshot:
+    """Resolve the current registry names or retain the last known meter details."""
+    registry = er.async_get(hass)
+    if (entity := registry.async_get(ref)) is None:
+        if previous is not None:
+            return previous
+        return MeterSnapshot(
+            registry_id=None,
+            entity_id=er.async_resolve_entity_id(registry, ref),
+            name=None,
+            device_id=None,
+            device_name=None,
+        )
+    device_id = entity.device_id or (previous["device_id"] if previous else None)
+    device_name = previous["device_name"] if previous else None
+    if device_id and (
+        device := dr.async_get(hass).async_get(
+            device_id, include_composite_devices=False
+        )
+    ):
+        device_name = device.name_by_user or device.name
+    return MeterSnapshot(
+        registry_id=entity.id,
+        entity_id=entity.entity_id,
+        name=entity.name or entity.original_name,
+        device_id=device_id,
+        device_name=device_name,
+    )
+
+
+@callback
+def continuation_meters(
+    hass: HomeAssistant, data: Mapping[str, Any], group_type: str
+) -> MeterHistory:
+    """Recover missing predecessors and end each list with the current source."""
+    stored = data.get(CONF_METER_HISTORY, {})
+    statistics = dict(data.get(CONF_PREVIOUS_STATISTICS, {}))
+    sources = data.get(CONF_SOURCES, {})
+    if statistic := data.get(CONF_PREVIOUS_STATISTIC):
+        legacy_kind = LEGACY_CONTINUATIONS.get(group_type)
+        if legacy_kind is not None:
+            statistics.setdefault(legacy_kind, statistic)
+        elif len(active := [kind for kind, weights in sources.items() if weights]) == 1:
+            statistics.setdefault(active[0], statistic)
+    history = {}
+    for kind, weights in sources.items():
+        if not weights:
+            continue
+        meters = [
+            meter_snapshot(hass, meter["registry_id"], meter)
+            if meter["registry_id"]
+            else meter
+            for meter in stored.get(kind, ())
+        ]
+        if not meters:
+            meters.append(meter_snapshot(hass, next(iter(weights))))
+        if len(meters) == 1 and (statistic := statistics.get(kind)):
+            previous = meter_snapshot(hass, statistic)
+            if previous["entity_id"] != meters[0]["entity_id"]:
+                meters.insert(0, previous)
+        history[kind] = meters
+    return history
 
 
 class PowerThreshold(TypedDict):
