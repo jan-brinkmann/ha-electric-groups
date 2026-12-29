@@ -94,7 +94,11 @@ If the Marketplace opens the setup dialog after installation, confirm setup ther
 6. Enable **Show group sensors on the base device** if you want to see the group readings there. This option is off by default.
 7. Confirm your selections. You can find the sensors on the group's device page.
 
-When you enable this option, the group's energy and power also appear on the device page created by the base device's integration in Home Assistant. The additional sensors include the group name. Use the sensors on the group device for the Energy Dashboard and long-term statistics.
+When you enable this option, the group's energy and power also appear on the device page created by the base device's integration in Home Assistant. The additional sensors include the group name.
+
+The additional **energy sensor** receives the group's existing history, including short-term and long-term statistics. This also applies to displays already enabled when you update the integration. Recorder must include both energy sensors. Home Assistant stores readings per entity. Electric Groups calculates group energy once and reuses the recorded values for the additional display. The additional **power sensor** starts recording when you enable the display.
+
+Select only one of the two energy sensors for the group in the Energy Dashboard. Both represent the same consumption.
 
 When you save a group, it includes all enabled, compatible sensors from each selected member device for the measurements the group calculates. If the device provides both a total and readings for individual channels, select the sensors you want individually to avoid double counting. The same sensor counts once even if you select it both ways.
 
@@ -173,7 +177,7 @@ If a device you selected as a member gains compatible sensors, save the group ag
 
 ### Rebuild energy history
 
-When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing histories. The integration replaces the histories and short-term and long-term statistics for group energy and deviation with values recalculated from the recorded energy statistics of the selected sources. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
+When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing histories. The integration recalculates the readings from the recorded energy statistics of the selected sources. It replaces the histories and short-term and long-term statistics for group energy, deviation and the additional energy sensor on the base device when enabled. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
 
 ## Energy and power
 

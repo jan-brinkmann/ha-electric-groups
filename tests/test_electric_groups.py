@@ -859,7 +859,10 @@ async def test_group_readings_on_base_device(
         state = hass.states.get(entity_id)
         assert state.attributes[ATTR_DEVICE_CLASS] == kind
         assert state.attributes["friendly_name"] == f"Main Room {kind.title()}"
-        assert "state_class" not in state.attributes
+        if kind == "energy":
+            assert state.attributes["state_class"] == SensorStateClass.TOTAL
+        else:
+            assert "state_class" not in state.attributes
     assert_value(hass, displays["power"], 125 if group_type == GROUP_SUM else 75)
     set_energy(hass, "sensor.plug_energy", 4)
     set_energy(hass, "sensor.main_energy", 12)
@@ -4180,6 +4183,118 @@ async def test_difference_availability_switch(
     assert_value(hass, power_id, 65)
 
 
+@pytest.mark.parametrize("group_type", [GROUP_SUM, GROUP_DIFFERENCE])
+async def test_backfill_energy_display_on_existing_group(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    group_type: str,
+) -> None:
+    """Expose recorded states and older hourly statistics when enabling the display."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    oldest = now - timedelta(days=recorder_mock.keep_days + 1)
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    base = register_meter_device(hass, "Main", "main_energy", "main_power")
+    set_energy(hass, "sensor.main_energy", 10)
+    set_energy(hass, "sensor.plug_energy", 3)
+    set_power(hass, "sensor.main_power", 100)
+    entry = await create_integration(hass)
+    data = {
+        CONF_NAME: "Room",
+        CONF_BASE_DEVICE: base,
+        CONF_ENERGY_ENTITIES: ["sensor.plug_energy"],
+    }
+    result = await submit_group(hass, entry, group_type, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group_id,) = entry.subentries
+    energy_id = "sensor.room_energy"
+    freezer.move_to(now + timedelta(minutes=2))
+    set_energy(hass, "sensor.main_energy", 12)
+    await async_wait_recording_done(hass)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(energy_id),
+        [StatisticData(start=oldest, state=1, sum=1)],
+        Statistics,
+    )
+    # Older imports may have written a recent statistic without a state sample.
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(energy_id),
+        [StatisticData(start=now - timedelta(minutes=5), state=0, sum=0)],
+        StatisticsShortTerm,
+    )
+    freezer.move_to(now + timedelta(minutes=6))
+    do_adhoc_statistics(hass, start=now)
+    await async_wait_recording_done(hass)
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, group_type),
+        context={"source": "reconfigure", "subentry_id": group_id},
+    )
+    result = await manager.async_configure(
+        form["flow_id"], data | {CONF_SHOW_ON_BASE_DEVICE: True}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    display_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{group_id}_base_energy"
+    )
+    power_id = registry.async_get_entity_id("sensor", DOMAIN, f"{group_id}_base_power")
+    assert display_id and power_id
+    assert_value(hass, display_id, 2)
+    imported = await hass.async_add_executor_job(
+        partial(get_significant_states, include_start_time_state=False),
+        hass,
+        now - timedelta(minutes=5),
+        now,
+        [display_id],
+    )
+    assert [float(row.state) for row in imported[display_id]] == [0]
+
+    async def recorded() -> dict[str, list[float]]:
+        """Read the pre-activation values using the History panel's Recorder API."""
+        rows = await hass.async_add_executor_job(
+            partial(get_significant_states, include_start_time_state=False),
+            hass,
+            now,
+            now + timedelta(minutes=5),
+            [energy_id, display_id, power_id],
+        )
+        return {
+            key: [float(row.state) for row in values if row.state != STATE_UNAVAILABLE]
+            for key, values in rows.items()
+        }
+
+    assert await recorded() == {energy_id: [0, 2], display_id: [0, 2]}
+    with patch.object(
+        sensor, "sync_energy_display", wraps=sensor.sync_energy_display
+    ) as sync:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        sync.assert_not_called()
+    assert await recorded() == {energy_id: [0, 2], display_id: [0, 2]}
+    freezer.move_to(now + timedelta(minutes=7))
+    set_energy(hass, "sensor.main_energy", 15)
+    assert_value(hass, display_id, 5)
+    freezer.move_to(now + timedelta(minutes=11))
+    do_adhoc_statistics(hass, start=now + timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+    for period, expected in (("hour", [1]), ("5minute", [0, 2, 5])):
+        rows = await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            oldest,
+            None,
+            {energy_id, display_id},
+            period,
+            None,
+            {"state", "sum"},
+        )
+        assert rows[display_id] == rows[energy_id]
+        assert [row["state"] for row in rows[display_id]] == expected
+
+
 @pytest.mark.parametrize(
     ("group_type", "historical", "live", "later", "interruption"),
     [
@@ -4256,14 +4371,17 @@ async def test_history_and_recorder_continuation(
             recorder_mock.async_import_statistics(metadata, points, table)
     await async_wait_recording_done(hass)
 
-    data = {CONF_NAME: "History", CONF_IMPORT_HISTORY: True}
+    data = {
+        CONF_NAME: "History",
+        CONF_IMPORT_HISTORY: True,
+        CONF_BASE_DEVICE: register_meter_device(hass, "base", "a"),
+        CONF_SHOW_ON_BASE_DEVICE: True,
+        CONF_ENERGY_ENTITIES: ["sensor.b"],
+    }
     if group_type == GROUP_DIFFERENCE:
-        data[CONF_BASE_DEVICE] = register_meter_device(hass, "base", "a")
-        data[CONF_ENERGY_ENTITIES] = ["sensor.b"]
         set_energy(hass, "sensor.a", STATE_UNAVAILABLE, UnitOfEnergy.WATT_HOUR)
         set_energy(hass, "sensor.b", 22)
     else:
-        data[CONF_ENERGY_ENTITIES] = ["sensor.a", "sensor.b"]
         set_energy(hass, "sensor.a", 3000, UnitOfEnergy.WATT_HOUR)
         set_energy(hass, "sensor.b", STATE_UNAVAILABLE)
     entry = await create_integration(hass)
@@ -4274,6 +4392,7 @@ async def test_history_and_recorder_continuation(
         history: History,
         *,
         deviation_entity_id: str | None,
+        display_entity_id: str | None,
     ) -> None:
         """Interrupt the import during deviation insertion or after commit."""
         save = partial(
@@ -4282,6 +4401,7 @@ async def test_history_and_recorder_continuation(
             entity_id,
             history,
             deviation_entity_id=deviation_entity_id,
+            display_entity_id=display_entity_id,
         )
         if interruption == "before_commit":
             from_stats = StatisticsShortTerm.from_stats
@@ -4311,6 +4431,7 @@ async def test_history_and_recorder_continuation(
     )
 
     entity_id, deviation_id = "sensor.history_energy", "sensor.history_deviation"
+    display_id = "sensor.base_history_energy"
 
     async def deviations(period: str) -> dict[float, float]:
         """Read the deviation as a signed measurement for each retained interval."""
@@ -4393,15 +4514,23 @@ async def test_history_and_recorder_continuation(
     await async_wait_recording_done(hass)
 
     hourly_rows = await hass.async_add_executor_job(
-        statistics_during_period, hass, start, None, {entity_id}, "hour", None, {"sum"}
+        statistics_during_period,
+        hass,
+        start,
+        None,
+        {entity_id, display_id},
+        "hour",
+        None,
+        {"sum"},
     )
     assert [row["sum"] for row in hourly_rows[entity_id]] == historical
+    assert hourly_rows[display_id] == hourly_rows[entity_id]
     short_rows = await hass.async_add_executor_job(
         statistics_during_period,
         hass,
         start,
         None,
-        {entity_id},
+        {entity_id, display_id},
         "5minute",
         None,
         {"sum"},
@@ -4413,6 +4542,7 @@ async def test_history_and_recorder_continuation(
         18 if group_type == GROUP_SUM else 6,
         live,
     ]
+    assert short_rows[display_id] == short_rows[entity_id]
     assert await deviations("5minute") == imported_deviations | {
         now.timestamp(): latest_deviation
     }
@@ -4626,11 +4756,14 @@ async def test_rebuild_existing_energy_history(
     do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
     await async_wait_recording_done(hass)
     base, old_member, new_member = ("sensor.feed", "sensor.old", "sensor.new")
-    data = {CONF_NAME: "Rebuilt", CONF_ENERGY_ENTITIES: [base, old_member]}
+    data = {
+        CONF_NAME: "Rebuilt",
+        CONF_BASE_DEVICE: register_meter_device(hass, "base", "feed"),
+        CONF_SHOW_ON_BASE_DEVICE: True,
+        CONF_ENERGY_ENTITIES: [old_member],
+    }
     old_total = 0
     if group_type == GROUP_DIFFERENCE:
-        data[CONF_BASE_DEVICE] = register_meter_device(hass, "base", "feed")
-        data[CONF_ENERGY_ENTITIES] = [old_member]
         data[CONF_IMPORT_HISTORY] = True
         old_total = 20
     for source, first, last, offset in (
@@ -4661,6 +4794,7 @@ async def test_rebuild_existing_energy_history(
     (group_id,) = entry.subentries
     previous = entry.subentries[group_id].data
     entity_id, deviation_id = "sensor.rebuilt_energy", "sensor.rebuilt_deviation"
+    display_id = "sensor.base_rebuilt_energy"
     await enable_entity(hass, deviation_id)
     assert_value(hass, entity_id, old_total)
 
@@ -4686,7 +4820,7 @@ async def test_rebuild_existing_energy_history(
             hass,
             stale,
             None,
-            {entity_id, base, old_member, new_member},
+            {entity_id, display_id, base, old_member, new_member},
             period,
             None,
             {"sum"},
@@ -4734,14 +4868,14 @@ async def test_rebuild_existing_energy_history(
     handler = (entry.entry_id, group_type)
     edited = {
         CONF_NAME: data[CONF_NAME],
+        CONF_BASE_DEVICE: data[CONF_BASE_DEVICE],
+        CONF_SHOW_ON_BASE_DEVICE: True,
         CONF_ENERGY_ENTITIES: [
             new_member if ref == old_member and change_members else ref
             for ref in data[CONF_ENERGY_ENTITIES]
         ],
         CONF_REBUILD_HISTORY: True,
     }
-    if group_type == GROUP_DIFFERENCE:
-        edited[CONF_BASE_DEVICE] = data[CONF_BASE_DEVICE]
     form = await manager.async_init(handler, context=context)
     confirm = await manager.async_configure(form["flow_id"], edited)
     assert confirm["step_id"] == "confirm_rebuild"
@@ -4762,6 +4896,7 @@ async def test_rebuild_existing_energy_history(
         weights: SourceWeights,
         *,
         deviation_entity_id: str | None,
+        display_entity_id: str | None,
         windows: dict[str, MembershipWindow],
     ) -> EnergyState:
         """Simulate a Recorder failure during or just after the transaction."""
@@ -4772,6 +4907,7 @@ async def test_rebuild_existing_energy_history(
             source_ids,
             weights,
             deviation_entity_id=deviation_entity_id,
+            display_entity_id=display_entity_id,
             windows=windows,
         )
         if interruption == "before_commit":
@@ -4797,24 +4933,29 @@ async def test_rebuild_existing_energy_history(
         assert_unavailable(hass, entity_id)
         if interruption == "before_commit":
             assert await earlier_states() == original_states
+            assert await earlier_states(display_id) == original_states
             for period, original in original_rows.items():
                 assert await statistics(period) == original
                 assert await deviations(period) == original_deviations[period]
         else:
             assert await earlier_states() == expected
+            assert await earlier_states(display_id) == expected
             set_energy(hass, new_member, STATE_UNAVAILABLE)
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
 
     for period in ("hour", "5minute"):
         rows = await statistics(period)
+        assert rows[display_id] == rows[entity_id]
+        rows.pop(display_id)
         assert rows.pop(entity_id) == (expected if period == "hour" else expected[-1:])
         assert rows == {
             key: values
             for key, values in original_rows[period].items()
-            if key != entity_id
+            if key not in (entity_id, display_id)
         }
     assert await earlier_states() == expected
+    assert await earlier_states(display_id) == expected
     assert await earlier_states(deviation_id) == [initial_deviation, 0]
     assert await deviations("hour") == [initial_deviation, 0]
     assert await deviations("5minute") == [0]
@@ -4826,9 +4967,10 @@ async def test_rebuild_existing_energy_history(
             hass,
             now + timedelta(minutes=1, seconds=30),
             now + timedelta(minutes=3),
-            [entity_id],
+            [entity_id, display_id],
         )
         assert states[entity_id][-1].state == STATE_UNAVAILABLE
+        assert states[display_id][-1].state == STATE_UNAVAILABLE
         set_energy(hass, new_member, 5)
         set_energy(hass, base, 40)
         set_energy(hass, new_member, 5)
@@ -4847,6 +4989,7 @@ async def test_rebuild_existing_energy_history(
     do_adhoc_statistics(hass, start=now)
     await async_wait_recording_done(hass)
     assert (await statistics("5minute"))[entity_id] == [expected[-1], live]
+    assert (await statistics("5minute"))[display_id] == [expected[-1], live]
     assert await deviations("5minute") == [0, 0]
 
     assert await hass.config_entries.async_reload(entry.entry_id)
@@ -5067,6 +5210,7 @@ async def test_rebuild_waits_for_saved_selection(
         weights: SourceWeights,
         *,
         deviation_entity_id: str | None,
+        display_entity_id: str | None,
         windows: dict[str, MembershipWindow],
     ) -> EnergyState:
         """Check the persisted flow result when Recorder starts the rebuild."""
@@ -5081,6 +5225,7 @@ async def test_rebuild_waits_for_saved_selection(
             source_ids,
             weights,
             deviation_entity_id=deviation_entity_id,
+            display_entity_id=display_entity_id,
             windows=windows,
         )
 
@@ -5341,6 +5486,7 @@ async def test_energy_outage_interpolates_history_and_dashboard(
     initial_period = hour - timedelta(minutes=5)
     freezer.move_to(initial_period + timedelta(minutes=1))
     await hass.async_start()
+    base = register_meter_device(hass, "Main", "meter_energy", "meter_power")
     set_energy(hass, "sensor.meter_energy", 100)
     set_power(hass, "sensor.meter_power", 100)
     entry = await create_integration(hass)
@@ -5350,11 +5496,12 @@ async def test_energy_outage_interpolates_history_and_dashboard(
         GROUP_SUM,
         {
             CONF_NAME: "Office",
-            CONF_ENERGY_ENTITIES: ["sensor.meter_energy"],
-            CONF_POWER_ENTITIES: ["sensor.meter_power"],
+            CONF_BASE_DEVICE: base,
+            CONF_SHOW_ON_BASE_DEVICE: True,
         },
     )
     energy_id = "sensor.office_energy"
+    display_id = "sensor.main_office_energy"
     power_id = "sensor.office_power"
     freezer.move_to(hour + timedelta(seconds=1))
     do_adhoc_statistics(hass, start=initial_period)
@@ -5372,15 +5519,25 @@ async def test_energy_outage_interpolates_history_and_dashboard(
     await hass.async_block_till_done()
     assert_unavailable(hass, energy_id)
 
-    def interrupt_fill(recorder: Recorder, entity_id: str, gap: EnergyGap) -> None:
+    def interrupt_fill(
+        recorder: Recorder,
+        entity_id: str,
+        gap: EnergyGap,
+        *,
+        display_entity_id: str | None,
+    ) -> None:
         """Simulate a failed transaction or a lost confirmation after commit."""
         if interruption == "before_commit":
             with patch.object(
                 interpolation, "_write_statistics", side_effect=SQLAlchemyError
             ):
-                interpolation.fill_energy_gap(recorder, entity_id, gap)
+                interpolation.fill_energy_gap(
+                    recorder, entity_id, gap, display_entity_id=display_entity_id
+                )
         else:
-            interpolation.fill_energy_gap(recorder, entity_id, gap)
+            interpolation.fill_energy_gap(
+                recorder, entity_id, gap, display_entity_id=display_entity_id
+            )
             raise HomeAssistantError("Interrupted after the Recorder commit")
 
     with monkeypatch.context() as attempt:
@@ -5412,7 +5569,7 @@ async def test_energy_outage_interpolates_history_and_dashboard(
         hass,
         initial_period,
         dt_util.utcnow(),
-        [energy_id, power_id],
+        [energy_id, power_id, display_id],
     )
     assert all(state.state != STATE_UNAVAILABLE for state in states[energy_id])
     assert any(state.state == STATE_UNAVAILABLE for state in states[power_id])
@@ -5420,13 +5577,14 @@ async def test_energy_outage_interpolates_history_and_dashboard(
     assert values == sorted(values)
     assert {0, 0.5, 5, 5.5, 10, 12} <= set(values)
     assert values.count(0.5) == 1
+    assert [float(state.state) for state in states[display_id]] == values
 
     short_rows = await hass.async_add_executor_job(
         statistics_during_period,
         hass,
         hour,
         None,
-        {energy_id},
+        {energy_id, display_id},
         "5minute",
         None,
         {"sum", "state"},
@@ -5434,6 +5592,7 @@ async def test_energy_outage_interpolates_history_and_dashboard(
     by_minute = {
         (row["start"] - hour.timestamp()) / 60: row for row in short_rows[energy_id]
     }
+    assert short_rows[display_id] == short_rows[energy_id]
     for minute, value in [(10, 0.5), (55, 5), (60, 5.5), (105, 10), (115, 12)]:
         assert by_minute[minute]["state"] == pytest.approx(value)
         assert by_minute[minute]["sum"] == pytest.approx(value)
@@ -5443,12 +5602,13 @@ async def test_energy_outage_interpolates_history_and_dashboard(
         hass,
         hour,
         None,
-        {energy_id},
+        {energy_id, display_id},
         "hour",
         None,
         {"change"},
     )
     assert [row["change"] for row in hourly[energy_id]] == pytest.approx([5, 7])
+    assert hourly[display_id] == hourly[energy_id]
 
 
 @pytest.mark.parametrize("subtrahend", [20, 30])
@@ -5597,13 +5757,21 @@ async def test_energy_gap_waits_for_recorder_startup(
     set_energy(hass, "sensor.meter_energy", 110)
     assert_value(hass, energy_id, 10)
 
-    def fill_after_catchup(recorder: Recorder, entity_id: str, gap: EnergyGap) -> None:
+    def fill_after_catchup(
+        recorder: Recorder,
+        entity_id: str,
+        gap: EnergyGap,
+        *,
+        display_entity_id: str | None,
+    ) -> None:
         """Verify Recorder created the hour's statistics before backfilling it."""
         hourly = statistics_during_period(
             hass, hour, hour + timedelta(hours=1), {entity_id}, "hour", None, {"sum"}
         )
         assert hourly[entity_id][0]["sum"] == pytest.approx(0)
-        interpolation.fill_energy_gap(recorder, entity_id, gap)
+        interpolation.fill_energy_gap(
+            recorder, entity_id, gap, display_entity_id=display_entity_id
+        )
 
     assert not recorder_mock.async_recorder_ready.is_set()
     with patch.object(sensor, "fill_energy_gap", side_effect=fill_after_catchup):

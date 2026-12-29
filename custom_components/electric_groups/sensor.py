@@ -89,6 +89,7 @@ from .statistics import (
     async_wait_for_recorder,
     prepare_history,
     rebuild_history,
+    sync_energy_display,
     write_history,
 )
 
@@ -148,7 +149,7 @@ async def async_setup_entry(
 
 
 class GroupBaseDisplaySensor(SensorEntity):
-    """Display the published group value without creating a second statistics series."""
+    """Follow a group reading and expose energy history on the base device."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
@@ -164,6 +165,9 @@ class GroupBaseDisplaySensor(SensorEntity):
         self._attr_translation_placeholders = {"group": group.title}
         self._attr_device_class = kind
         self._attr_native_unit_of_measurement = MEASUREMENTS[kind][1]
+        if kind == SensorDeviceClass.ENERGY:
+            # History uses hourly statistics beyond Recorder's state retention.
+            self._attr_state_class = SensorStateClass.TOTAL
         self._attr_suggested_display_precision = (
             3 if kind == SensorDeviceClass.ENERGY else 1
         )
@@ -222,7 +226,20 @@ class GroupBaseDisplaySensor(SensorEntity):
     def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
         """Mirror the published value, including availability and history imports."""
         self._async_set_reading(event.data["new_state"])
-        self.async_write_ha_state()
+        # A rebuild can replace the unavailable marker with historical readings.
+        # Preserve the group's forced publication of that marker on both entities.
+        previous = event.data["old_state"]
+        current = event.data["new_state"]
+        self._attr_force_update = (
+            self._attr_device_class == SensorDeviceClass.ENERGY
+            and previous is not None
+            and current is not None
+            and previous.state == current.state == STATE_UNAVAILABLE
+        )
+        try:
+            self.async_write_ha_state()
+        finally:
+            self._attr_force_update = False
 
     @callback
     def _async_set_reading(self, state: State | None) -> None:
@@ -619,9 +636,12 @@ class GroupEnergySensor(GroupSensor):
         )
         self.async_on_remove(self._async_remove_repair)
         self.async_on_remove(async_at_started(self.hass, self._async_update_repair))
-        if self._waiting_for_history:
-            self.async_on_remove(self._async_cancel_import)
-            self.async_on_remove(async_at_started(self.hass, self._async_start_import))
+        if self._waiting_for_history or self._data.get(CONF_SHOW_ON_BASE_DEVICE):
+            self.async_on_remove(self._async_cancel_history)
+            self.async_on_remove(async_at_started(self.hass, self._async_start_history))
+        elif self._accumulator.display_history_id is not None:
+            self._accumulator.display_history_id = None
+            self._storage.async_update(self._group_id, self._accumulator.snapshot())
         if is_entity_recorded(self.hass, self.entity_id):
             self.async_on_remove(
                 async_track_state_change_event(
@@ -724,7 +744,12 @@ class GroupEnergySensor(GroupSensor):
                 else:
                     await async_recorder_job(
                         recorder,
-                        partial(fill_energy_gap, entity_id=self.entity_id, gap=gaps[0]),
+                        partial(
+                            fill_energy_gap,
+                            entity_id=self.entity_id,
+                            gap=gaps[0],
+                            display_entity_id=self._async_display_entity_id(),
+                        ),
                     )
                     gaps.pop(0)
                     self._storage.async_update(
@@ -900,24 +925,30 @@ class GroupEnergySensor(GroupSensor):
             self.async_write_ha_state()
 
     @callback
-    def _async_start_import(self, hass: HomeAssistant) -> None:
-        """Schedule the requested Recorder history work for the energy sensor."""
+    def _async_start_history(self, hass: HomeAssistant) -> None:
+        """Start after the platform has registered the optional display sensor."""
         self._history_task = self._entry.async_create_task(
-            hass, self._async_import_history(), "import Electric Groups history"
+            hass,
+            self._async_update_history(),
+            "update Electric Groups history",
+            eager_start=False,
         )
 
     @callback
-    def _async_cancel_import(self) -> None:
+    def _async_cancel_history(self) -> None:
         """Cancel queued history work and retries when the sensor goes away."""
         if self._cancel_retry is not None:
             self._cancel_retry()
         if self._history_task is not None:
             self._history_task.cancel()
 
-    async def _async_import_history(self) -> None:
-        """Apply the requested history operation before publishing live energy."""
+    async def _async_update_history(self) -> None:
+        """Import or rebuild once, or backfill a newly enabled display in place."""
         entity_id = self.entity_id
         try:
+            if not self._waiting_for_history:
+                await self._async_sync_display()
+                return
             if not is_entity_recorded(self.hass, entity_id):
                 if self._pending_rebuild_id is not None:
                     raise HomeAssistantError(f"Recorder excludes {entity_id}")
@@ -934,6 +965,10 @@ class GroupEnergySensor(GroupSensor):
                 else:
                     checkpoint = await self._async_initial_history(recorder)
                 self._accumulator.restore(checkpoint, self._weights)
+                if self._data.get(CONF_SHOW_ON_BASE_DEVICE):
+                    # The group import may have committed before a restart or
+                    # before the display was enabled.
+                    await self._async_sync_display()
         except (HomeAssistantError, SQLAlchemyError, ValueError) as err:
             _LOGGER.warning(
                 "Updating energy history for %s failed. Retrying in %s s: %s",
@@ -942,7 +977,7 @@ class GroupEnergySensor(GroupSensor):
                 err,
             )
             self._cancel_retry = async_call_later(
-                self.hass, _HISTORY_RETRY_DELAY, self._async_retry_import
+                self.hass, _HISTORY_RETRY_DELAY, self._async_retry_history
             )
             return
 
@@ -952,8 +987,8 @@ class GroupEnergySensor(GroupSensor):
         self._waiting_for_history = False
         self._async_refresh(publish=True)
         self._storage.async_update(self._group_id, self._accumulator.snapshot())
-        if rebuilt and not self.available:
-            # The rebuild deleted the unavailable state recorded during setup.
+        if not self.available and (rebuilt or self._accumulator.display_history_id):
+            # A history write can delete the unavailable state recorded during setup.
             self._attr_force_update = True
             try:
                 self.async_write_ha_state()
@@ -961,6 +996,43 @@ class GroupEnergySensor(GroupSensor):
                 self._attr_force_update = False
             return
         self.async_write_ha_state()
+
+    @callback
+    def _async_display_entity_id(self) -> str | None:
+        """Resolve the enabled energy display and respect Recorder exclusions."""
+        if not self._data.get(CONF_SHOW_ON_BASE_DEVICE):
+            return None
+        registry = er.async_get(self.hass)
+        key = BASE_DISPLAY_KEYS[SensorDeviceClass.ENERGY]
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{self._group_id}_{key}"
+        )
+        if (
+            entity_id is None
+            or registry.entities[entity_id].disabled
+            or not is_entity_recorded(self.hass, entity_id)
+        ):
+            return None
+        return entity_id
+
+    async def _async_sync_display(self) -> None:
+        """Backfill once per activation without pausing live readings."""
+        display_id = self._async_display_entity_id()
+        if not is_entity_recorded(self.hass, self.entity_id):
+            display_id = None
+        if self._accumulator.display_history_id == display_id:
+            return
+        if display_id is not None:
+            await async_recorder_job(
+                get_instance(self.hass),
+                partial(
+                    sync_energy_display,
+                    entity_id=self.entity_id,
+                    display_entity_id=display_id,
+                ),
+            )
+        self._accumulator.display_history_id = display_id
+        self._storage.async_update(self._group_id, self._accumulator.snapshot())
 
     def _has_rebuild_request(self, rebuild_id: str) -> bool:
         """Check the current subentry snapshot from either the loop or Recorder."""
@@ -972,6 +1044,8 @@ class GroupEnergySensor(GroupSensor):
             data.get(CONF_HISTORY_REBUILD_ID) == rebuild_id
             and data[CONF_SOURCES][SensorDeviceClass.ENERGY] == self._weights
             and data.get(CONF_MEMBER_WINDOWS) == self._data.get(CONF_MEMBER_WINDOWS)
+            and data.get(CONF_SHOW_ON_BASE_DEVICE)
+            == self._data.get(CONF_SHOW_ON_BASE_DEVICE)
         )
 
     async def _async_rebuild_history(
@@ -990,6 +1064,8 @@ class GroupEnergySensor(GroupSensor):
             != self._weights
             or saved_data.get(CONF_MEMBER_WINDOWS)
             != self._data.get(CONF_MEMBER_WINDOWS)
+            or saved_data.get(CONF_SHOW_ON_BASE_DEVICE)
+            != self._data.get(CONF_SHOW_ON_BASE_DEVICE)
         ):
             raise HomeAssistantError(
                 "The energy history rebuild configuration is not saved"
@@ -1008,9 +1084,10 @@ class GroupEnergySensor(GroupSensor):
     async def _async_commit_rebuild(
         self, recorder: Recorder, rebuild_id: str
     ) -> EnergyState | None:
-        """Rebuild the group's two series and save their live energy checkpoint."""
+        """Rebuild all recorded group series and save the live energy checkpoint."""
         entity_id = self.entity_id
         deviation_entity_id = self._async_deviation_entity_id()
+        display_entity_id = self._async_display_entity_id()
         source_ids = self._source_ids.copy()
         windows = self._windows
         source_rebuild_ids = self._async_source_rebuild_ids()
@@ -1025,6 +1102,7 @@ class GroupEnergySensor(GroupSensor):
                 source_ids=source_ids,
                 weights=self._weights,
                 deviation_entity_id=deviation_entity_id,
+                display_entity_id=display_entity_id,
                 windows=windows,
             )
 
@@ -1034,6 +1112,8 @@ class GroupEnergySensor(GroupSensor):
         self._set_history_source_rebuild_ids(checkpoint, source_rebuild_ids)
         checkpoint["history_rebuild_id"] = rebuild_id
         checkpoint["history_imported"] = True
+        if display_entity_id is not None:
+            checkpoint["display_history_id"] = display_entity_id
         self._storage.states[self._group_id] = checkpoint
         await self._storage.async_save()
         return checkpoint
@@ -1083,6 +1163,7 @@ class GroupEnergySensor(GroupSensor):
         )
         if history is not None:
             pending = history.state
+            display_entity_id = self._async_display_entity_id()
             self._set_history_source_rebuild_ids(pending, source_rebuild_ids)
             # Keep the checkpoint if Recorder commits before the first live update.
             self._storage.states[self._group_id] = pending
@@ -1094,16 +1175,19 @@ class GroupEnergySensor(GroupSensor):
                     entity_id=self.entity_id,
                     history=history,
                     deviation_entity_id=self._async_deviation_entity_id(),
+                    display_entity_id=display_entity_id,
                 ),
             )
+            if display_entity_id is not None:
+                pending["display_history_id"] = display_entity_id
         assert pending is not None
         return pending
 
     @callback
-    def _async_retry_import(self, _now: object) -> None:
+    def _async_retry_history(self, _now: object) -> None:
         """Retry a failed history operation while the energy sensor is loaded."""
         self._cancel_retry = None
-        self._async_start_import(self.hass)
+        self._async_start_history(self.hass)
 
     @callback
     def _async_refresh(

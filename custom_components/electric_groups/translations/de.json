@@ -47,7 +47,7 @@
           },
           "data_description": {
             "base_device": "Das Basisgerät trägt seine kompatiblen Messwerte immer zur Summe bei. Für dieses Gerät gibt es kein Zeitfenster.",
-            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an. Der Energiesensor übernimmt auch die bisherige Energiehistorie der Gruppe.",
             "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
             "configure_membership": "Lege das Zeitfenster für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte fest.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
@@ -71,7 +71,7 @@
           },
           "data_description": {
             "base_device": "Das Basisgerät trägt seine kompatiblen Messwerte immer zur Summe bei. Für dieses Gerät gibt es kein Zeitfenster.",
-            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an. Der Energiesensor übernimmt auch die bisherige Energiehistorie der Gruppe.",
             "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
             "rebuild_history": "Aktiviere diese Option, um geänderte Zeitfenster rückwirkend auf die Energiehistorie der Gruppe anzuwenden.",
             "configure_membership": "Füge Zeitfenster hinzu, ändere oder entferne sie. Sie gelten für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte.",
@@ -95,14 +95,14 @@
         },
         "confirm_rebuild": {
           "title": "Energiehistorie von {group} neu aufbauen",
-          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung werden dauerhaft gelöscht. Home Assistant berechnet die Verläufe aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
+          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung werden dauerhaft gelöscht. Das gilt auch für den zusätzlichen Energiesensor auf dem Basisgerät, falls die Anzeige aktiviert ist. Home Assistant berechnet die Verläufe aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
           "data": {
             "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie und Abweichung.",
+        "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie, Abweichung und den zusätzlichen Energiesensor auf dem Basisgerät, falls aktiviert.",
         "rebuild_config_not_saved": "Die Gruppeneinstellungen konnten nicht gespeichert werden. Versuche es erneut.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
@@ -155,7 +155,7 @@
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
-            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an. Der Energiesensor übernimmt auch die bisherige Energiehistorie der Gruppe.",
             "configure_membership": "Lege das Zeitfenster für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte fest.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
             "import_history": "Berechnet die Historie der Gruppenenergie und Abweichung aus den aufgezeichneten Energiestatistiken der gewählten Quellen."
@@ -176,7 +176,7 @@
             "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
-            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an. Der Energiesensor übernimmt auch die bisherige Energiehistorie der Gruppe.",
             "rebuild_history": "Aktiviere diese Option, um geänderte Zeitfenster rückwirkend auf die Energiehistorie der Gruppe anzuwenden.",
             "configure_membership": "Füge Zeitfenster hinzu, ändere oder entferne sie. Sie gelten für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle."
@@ -199,14 +199,14 @@
         },
         "confirm_rebuild": {
           "title": "Energiehistorie von {group} neu aufbauen",
-          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung werden dauerhaft gelöscht. Home Assistant berechnet die Verläufe aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
+          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung werden dauerhaft gelöscht. Das gilt auch für den zusätzlichen Energiesensor auf dem Basisgerät, falls die Anzeige aktiviert ist. Home Assistant berechnet die Verläufe aus den verfügbaren Energiestatistiken der gewählten Quellen neu. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.",
           "data": {
             "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie und Abweichung.",
+        "confirm_history_rebuild": "Bestätige das Löschen der bisherigen Verläufe für Gruppenenergie, Abweichung und den zusätzlichen Energiesensor auf dem Basisgerät, falls aktiviert.",
         "rebuild_config_not_saved": "Die Gruppeneinstellungen konnten nicht gespeichert werden. Versuche es erneut.",
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",

@@ -94,7 +94,11 @@ Wenn der Marketplace nach der Installation den Einrichtungsdialog öffnet, best�
 6. Aktiviere bei Bedarf **Gruppensensoren auf dem Basisgerät anzeigen**. Diese Option ist standardmäßig ausgeschaltet.
 7. Bestätige die Auswahl. Die Sensoren findest du auf der Geräteseite der Gruppe.
 
-Wenn du die Anzeige auf dem Basisgerät aktivierst, erscheinen die Gruppenwerte für Energie und Leistung zusätzlich auf der Geräteseite, die die Integration des Basisgeräts in Home Assistant angelegt hat. Die zusätzlichen Sensoren tragen den Gruppennamen. Für das Energie-Dashboard und die Langzeitstatistik verwendest du die Sensoren auf dem Gruppengerät.
+Wenn du die Anzeige auf dem Basisgerät aktivierst, erscheinen die Gruppenwerte für Energie und Leistung zusätzlich auf der Geräteseite, die die Integration des Basisgeräts in Home Assistant angelegt hat. Die zusätzlichen Sensoren tragen den Gruppennamen.
+
+Der zusätzliche **Energiesensor** übernimmt den vorhandenen Verlauf der Gruppe einschließlich der Kurz- und Langzeitstatistiken. Das gilt auch für bereits aktivierte Anzeigen nach einem Update. Der Recorder muss beide Energiesensoren aufzeichnen. Home Assistant speichert die Werte je Entität. Electric Groups berechnet die Gruppenenergie einmal und verwendet die vorhandenen Messwerte für die zusätzliche Anzeige. Der Verlauf des zusätzlichen **Leistungssensors** beginnt mit dem Einschalten der Anzeige.
+
+Wähle im Energie-Dashboard für die Gruppenenergie nur einen der beiden Energiesensoren aus. Beide stehen für denselben Verbrauch.
 
 Wenn du ein Gerät als Mitglied auswählst, übernimmt die Gruppe beim Speichern alle seine aktivierten, kompatiblen Sensoren für die Messgrößen, die sie berechnet. Liefert das Gerät sowohl einen Gesamtwert als auch Werte für einzelne Kanäle, wähle die gewünschten Sensoren einzeln aus, um Doppelzählungen zu vermeiden. Derselbe Sensor zählt einmal, auch wenn du ihn auf beiden Wegen auswählst.
 
@@ -173,7 +177,7 @@ Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, spe
 
 ### Energiehistorie neu aufbauen
 
-Aktiviere beim Bearbeiten einer Summen- oder Differenzgruppe **Energiehistorie neu aufbauen**. Das geht auch beim Hinzufügen oder Entfernen von Mitgliedern. Bestätige im anschließenden Dialog das Löschen der bisherigen Verläufe. Die Integration ersetzt die Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung durch neu berechnete Werte aus den aufgezeichneten Energiestatistiken der gewählten Quellen. Daraus berechnet sie auch den Startwert für die laufende Verbrauchserfassung. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.
+Aktiviere beim Bearbeiten einer Summen- oder Differenzgruppe **Energiehistorie neu aufbauen**. Das geht auch beim Hinzufügen oder Entfernen von Mitgliedern. Bestätige im anschließenden Dialog das Löschen der bisherigen Verläufe. Die Integration berechnet die Werte aus den aufgezeichneten Energiestatistiken der gewählten Quellen neu. Sie ersetzt die Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie, Abweichung und den zusätzlichen Energiesensor auf dem Basisgerät, falls die Anzeige aktiviert ist. Daraus berechnet sie auch den Startwert für die laufende Verbrauchserfassung. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.
 
 ## Energie und Leistung
 
