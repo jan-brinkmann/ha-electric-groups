@@ -1,6 +1,7 @@
 """Publish group energy, power, active-device counts, and diagnostics."""
 
 import logging
+from asyncio import Event as AsyncEvent
 from asyncio import Task, gather, shield
 from collections.abc import Callable, Collection
 from datetime import datetime
@@ -85,8 +86,10 @@ from .membership import MembershipWindow, async_track_membership, source_windows
 from .source_status import SourceStatus, SourceStatusState
 from .sources import Reading, SourceWeights, async_base_device, read_measurement
 from .statistics import (
+    DisplayHistory,
     async_recorder_job,
     async_wait_for_recorder,
+    display_id_in_use,
     prepare_history,
     rebuild_history,
     sync_energy_display,
@@ -123,9 +126,19 @@ async def async_setup_entry(
         if not is_difference or any(weight > 0 for weight in power_sources.values()):
             measurements.add(SensorDeviceClass.POWER)
         for kind, display_key in BASE_DISPLAY_KEYS.items():
+            display = (
+                GroupBaseDisplaySensor(group, base, kind)
+                if base is not None and kind in measurements
+                else None
+            )
             if kind in measurements:
                 entities.append(
-                    GroupEnergySensor(entry, group, device_info)
+                    GroupEnergySensor(
+                        entry,
+                        group,
+                        device_info,
+                        display.registration_done if display is not None else None,
+                    )
                     if kind == SensorDeviceClass.ENERGY
                     else GroupPowerSensor(group, device_info, kind, entry.runtime_data)
                 )
@@ -134,8 +147,8 @@ async def async_setup_entry(
             ):
                 registry.async_remove(entity_id)
 
-            if base is not None and kind in measurements:
-                entities.append(GroupBaseDisplaySensor(group, base, kind))
+            if display is not None:
+                entities.append(display)
             elif entity_id := registry.async_get_entity_id(
                 "sensor", DOMAIN, f"{group.subentry_id}_{display_key}"
             ):
@@ -172,13 +185,45 @@ class GroupBaseDisplaySensor(SensorEntity):
             3 if kind == SensorDeviceClass.ENERGY else 1
         )
         self._source_unique_id = f"{group.subentry_id}_{kind}"
+        self.registration_done = AsyncEvent()
         self._unsub_source: Callable[[], None] | None = None
+
+    async def async_prepare_to_add_to_hass(self) -> None:
+        """Avoid reusing a deleted sensor's recorded ID before the first state write."""
+        # Also release the group's history job if Core skips a disabled display.
+        self.async_on_remove(self.registration_done.set)
+        await super().async_prepare_to_add_to_hass()
+        if self._attr_device_class != SensorDeviceClass.ENERGY:
+            return
+        registry = er.async_get(self.hass)
+        if registry.async_get_entity_id("sensor", DOMAIN, self._attr_unique_id):
+            return
+        base = self.device_entry
+        assert base is not None
+        name = base.name_by_user or base.name or ""
+        suggested = f"{name} {self.suggested_object_id}"
+        recorder = get_instance(self.hass)
+        reserved: set[str] = set()
+        # Recorder's task queue waits for HA startup. Use a read-only executor
+        # query here so entity registration can also run during startup.
+        while True:
+            candidate = registry.async_get_available_entity_id(
+                "sensor", suggested, reserved_entity_ids=reserved
+            )
+            if not await recorder.async_add_executor_job(
+                display_id_in_use, recorder, candidate
+            ):
+                if reserved:
+                    self.entity_id = candidate
+                return
+            reserved.add(candidate)
 
     async def async_added_to_hass(self) -> None:
         """Follow the group sensor by registry identity across entity renames."""
         await super().async_added_to_hass()
         self.async_on_remove(self._async_unsubscribe)
         self._async_subscribe()
+        self.registration_done.set()
 
     @callback
     def _async_unsubscribe(self) -> None:
@@ -581,13 +626,18 @@ class GroupEnergySensor(GroupSensor):
     _unrecorded_attributes = frozenset({ATTR_HISTORY_REBUILD_ID})
 
     def __init__(
-        self, entry: ElectricGroupsEntry, group: ConfigSubentry, device_info: DeviceInfo
+        self,
+        entry: ElectricGroupsEntry,
+        group: ConfigSubentry,
+        device_info: DeviceInfo,
+        display_registration: AsyncEvent | None,
     ) -> None:
         """Restore saved totals or wait for the requested import or rebuild."""
         super().__init__(
             group, device_info, SensorDeviceClass.ENERGY, entry.runtime_data
         )
         self._entry = entry
+        self._display_registration = display_registration
         self._group_name = group.title
         self._accumulator = EnergyAccumulator()
         self._base_entity_ids: set[str] = set()
@@ -639,8 +689,16 @@ class GroupEnergySensor(GroupSensor):
         if self._waiting_for_history or self._data.get(CONF_SHOW_ON_BASE_DEVICE):
             self.async_on_remove(self._async_cancel_history)
             self.async_on_remove(async_at_started(self.hass, self._async_start_history))
+            if self._data.get(CONF_SHOW_ON_BASE_DEVICE):
+                self.async_on_remove(
+                    self.hass.bus.async_listen(
+                        er.EVENT_ENTITY_REGISTRY_UPDATED,
+                        self._async_display_registry_changed,
+                    )
+                )
         elif self._accumulator.display_history_id is not None:
             self._accumulator.display_history_id = None
+            self._accumulator.display_history_pending = False
             self._storage.async_update(self._group_id, self._accumulator.snapshot())
         if is_entity_recorded(self.hass, self.entity_id):
             self.async_on_remove(
@@ -945,6 +1003,8 @@ class GroupEnergySensor(GroupSensor):
     async def _async_update_history(self) -> None:
         """Import or rebuild once, or backfill a newly enabled display in place."""
         entity_id = self.entity_id
+        if self._display_registration is not None:
+            await self._display_registration.wait()
         try:
             if not self._waiting_for_history:
                 await self._async_sync_display()
@@ -1015,23 +1075,63 @@ class GroupEnergySensor(GroupSensor):
             return None
         return entity_id
 
+    @callback
+    def _async_display_registry_changed(
+        self, event: Event[er.EventEntityRegistryUpdatedData]
+    ) -> None:
+        """Invalidate the backfill when only the display is disabled or removed."""
+        data = event.data
+        if data["entity_id"] != self._accumulator.display_history_id:
+            return
+        if data["action"] == "remove":
+            # A removed registry entry no longer reserves its entity ID.
+            self._accumulator.display_history_id = None
+            self._accumulator.display_history_pending = False
+        elif data["action"] == "update" and "disabled_by" in data["changes"]:
+            self._accumulator.display_history_pending = True
+        else:
+            return
+        self._storage.async_update(self._group_id, self._accumulator.snapshot())
+
+    @callback
+    def _async_display_history(self, display_id: str | None) -> DisplayHistory | None:
+        """Identify states published by this display and any completed backfill."""
+        if display_id is None:
+            return None
+        entry = er.async_get(self.hass).entities[display_id]
+        return DisplayHistory(
+            created_at=entry.created_at.timestamp(),
+            synchronized=self._accumulator.display_history_id == display_id,
+        )
+
     async def _async_sync_display(self) -> None:
         """Backfill once per activation without pausing live readings."""
         display_id = self._async_display_entity_id()
         if not is_entity_recorded(self.hass, self.entity_id):
             display_id = None
-        if self._accumulator.display_history_id == display_id:
+        if display_id is None:
+            if self._accumulator.display_history_id is not None:
+                self._accumulator.display_history_pending = True
+                self._storage.async_update(self._group_id, self._accumulator.snapshot())
             return
-        if display_id is not None:
-            await async_recorder_job(
-                get_instance(self.hass),
-                partial(
-                    sync_energy_display,
-                    entity_id=self.entity_id,
-                    display_entity_id=display_id,
-                ),
-            )
+        if (
+            self._accumulator.display_history_id == display_id
+            and not self._accumulator.display_history_pending
+        ):
+            return
+        synced = await async_recorder_job(
+            get_instance(self.hass),
+            partial(
+                sync_energy_display,
+                entity_id=self.entity_id,
+                display_entity_id=display_id,
+                display_history=self._async_display_history(display_id),
+            ),
+        )
+        if not synced or self._async_display_entity_id() != display_id:
+            return
         self._accumulator.display_history_id = display_id
+        self._accumulator.display_history_pending = False
         self._storage.async_update(self._group_id, self._accumulator.snapshot())
 
     def _has_rebuild_request(self, rebuild_id: str) -> bool:
@@ -1168,7 +1268,7 @@ class GroupEnergySensor(GroupSensor):
             # Keep the checkpoint if Recorder commits before the first live update.
             self._storage.states[self._group_id] = pending
             await self._storage.async_save()
-            await async_recorder_job(
+            display_written = await async_recorder_job(
                 recorder,
                 partial(
                     write_history,
@@ -1176,9 +1276,10 @@ class GroupEnergySensor(GroupSensor):
                     history=history,
                     deviation_entity_id=self._async_deviation_entity_id(),
                     display_entity_id=display_entity_id,
+                    display_history=self._async_display_history(display_entity_id),
                 ),
             )
-            if display_entity_id is not None:
+            if display_written and display_entity_id is not None:
                 pending["display_history_id"] = display_entity_id
         assert pending is not None
         return pending

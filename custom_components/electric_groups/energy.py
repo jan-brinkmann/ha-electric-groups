@@ -98,6 +98,7 @@ class EnergyState(TypedDict):
     history_imported: bool
     history_rebuild_id: NotRequired[str | None]
     display_history_id: NotRequired[str]
+    display_history_pending: NotRequired[bool]
     published_total: NotRequired[float | None]
     all_sources_available: NotRequired[bool | None]
     pending_reports: NotRequired[list[str]]
@@ -117,6 +118,7 @@ class EnergyAccumulator:
     history_imported: bool = False
     history_rebuild_id: str | None = None
     display_history_id: str | None = None
+    display_history_pending: bool = False
     published_total: float | None = None
     all_sources_available: bool | None = None
     pending_outage_reports: set[str] = field(default_factory=set)
@@ -130,6 +132,7 @@ class EnergyAccumulator:
         self.history_imported = state["history_imported"]
         self.history_rebuild_id = state.get("history_rebuild_id")
         self.display_history_id = state.get("display_history_id")
+        self.display_history_pending = state.get("display_history_pending", False)
         # Older groups published every accumulated change immediately.
         self.published_total = state.get(
             "published_total", self.total if state["meters"] else None
@@ -186,6 +189,8 @@ class EnergyAccumulator:
         )
         if self.display_history_id is not None:
             state["display_history_id"] = self.display_history_id
+            if self.display_history_pending:
+                state["display_history_pending"] = True
         return state
 
     def retain_sources(

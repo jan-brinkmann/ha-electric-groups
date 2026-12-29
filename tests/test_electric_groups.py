@@ -127,12 +127,15 @@ from custom_components.electric_groups.members import _async_members, _period_st
 from custom_components.electric_groups.membership import MembershipWindow
 from custom_components.electric_groups.sources import SourceWeights
 from custom_components.electric_groups.statistics import (
+    DisplayHistory,
     History,
+    async_recorder_job,
     combine_statistics,
     deviation_statistics_metadata,
     energy_statistics_metadata,
     read_period_energy,
     rebuild_history,
+    sync_energy_display,
     write_history,
 )
 
@@ -4183,6 +4186,227 @@ async def test_difference_availability_switch(
     assert_value(hass, power_id, 65)
 
 
+@pytest.mark.parametrize("existing", ["states", "hour", "5minute"])
+async def test_display_writes_preserve_unverified_history(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    existing: str,
+) -> None:
+    """Protect each kind of prior history even if ID allocation missed a conflict."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    display_id = "sensor.reused"
+    if existing == "states":
+        set_energy(hass, display_id, 42)
+    else:
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata(display_id),
+            [StatisticData(start=now, state=42, sum=42)],
+            Statistics if existing == "hour" else StatisticsShortTerm,
+        )
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(hours=1))
+    energy_id = "sensor.group_energy"
+    set_energy(hass, energy_id, 3)
+    owner = DisplayHistory(created_at=dt_util.utcnow().timestamp(), synchronized=False)
+    history = History()
+    history.energy.samples.append((now.timestamp(), 3))
+    history.energy.hourly.append(StatisticData(start=now, state=3, sum=3))
+    history.energy.short_term.append(StatisticData(start=now, state=3, sum=3))
+    for action in (sync_energy_display, partial(write_history, history=history)):
+        written = await async_recorder_job(
+            recorder_mock,
+            partial(
+                action,
+                entity_id=energy_id,
+                display_entity_id=display_id,
+                display_history=owner,
+            ),
+        )
+        assert not written
+    states = await hass.async_add_executor_job(
+        partial(get_significant_states, include_start_time_state=False),
+        hass,
+        now,
+        None,
+        [display_id],
+    )
+    assert [float(row.state) for row in states.get(display_id, [])] == (
+        [42] if existing == "states" else []
+    )
+    for period in ("hour", "5minute"):
+        rows = await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            now,
+            None,
+            {display_id, energy_id},
+            period,
+            None,
+            {"sum"},
+        )
+        assert [row["sum"] for row in rows.get(display_id, [])] == (
+            [42] if existing == period else []
+        )
+        assert rows[energy_id][0]["sum"] == 3
+
+
+@pytest.mark.parametrize("import_history", [False, True])
+async def test_energy_display_avoids_reusing_recorded_entity_id(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    import_history: bool,
+) -> None:
+    """Keep the former sensor's history and choose a free ID before publishing."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    registry = er.async_get(hass)
+    old_id = "sensor.main_room_energy"
+    old = registry.async_get_or_create(
+        "sensor", "demo", "previous", suggested_object_id="main_room_energy"
+    )
+    assert old.entity_id == old_id
+    set_energy(hass, old_id, 42)
+    await async_wait_recording_done(hass)
+    registry.async_remove(old_id)
+    hass.states.async_remove(old_id)
+    base = register_meter_device(hass, "Main", "main_energy")
+    set_energy(hass, "sensor.main_energy", 10)
+    for table in (Statistics, StatisticsShortTerm):
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata(old_id),
+            [StatisticData(start=now - timedelta(hours=1), state=42, sum=42)],
+            table,
+        )
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata("sensor.main_energy"),
+            [StatisticData(start=now - timedelta(hours=1), state=10, sum=3)],
+            table,
+        )
+    freezer.move_to(now + timedelta(minutes=6))
+    do_adhoc_statistics(hass, start=now)
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass,
+        entry,
+        GROUP_SUM,
+        {
+            CONF_NAME: "Room",
+            CONF_BASE_DEVICE: base,
+            CONF_SHOW_ON_BASE_DEVICE: True,
+            CONF_IMPORT_HISTORY: import_history,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group_id,) = entry.subentries
+    display_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{group_id}_base_energy"
+    )
+    assert display_id is not None and display_id != old_id
+    assert_value(hass, display_id, 3 if import_history else 0)
+    await async_wait_recording_done(hass)
+    states = await hass.async_add_executor_job(
+        partial(get_significant_states, include_start_time_state=False),
+        hass,
+        now,
+        now + timedelta(minutes=10),
+        [old_id],
+    )
+    assert [float(row.state) for row in states[old_id] if row.state] == [42]
+    for period in ("hour", "5minute"):
+        rows = await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            now - timedelta(hours=1),
+            None,
+            {old_id, display_id},
+            period,
+            None,
+            {"sum"},
+        )
+        assert [row["sum"] for row in rows[old_id]] == [42]
+        if import_history:
+            assert rows[display_id][0]["sum"] == 3
+
+
+async def test_reenable_energy_display_backfills_missing_intervals(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Disabling only the display must invalidate its checkpoint without a reload."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    base = register_meter_device(hass, "Main", "main_energy")
+    set_energy(hass, "sensor.main_energy", 10)
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass,
+        entry,
+        GROUP_SUM,
+        {CONF_NAME: "Room", CONF_BASE_DEVICE: base, CONF_SHOW_ON_BASE_DEVICE: True},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group_id,) = entry.subentries
+    registry = er.async_get(hass)
+    display_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{group_id}_base_energy"
+    )
+    assert display_id is not None
+    energy_id = "sensor.room_energy"
+    freezer.move_to(now + timedelta(minutes=6))
+    do_adhoc_statistics(hass, start=now)
+    await async_wait_recording_done(hass)
+    registry.async_update_entity(display_id, disabled_by=er.RegistryEntryDisabler.USER)
+    await hass.async_block_till_done()
+    assert hass.states.get(display_id) is None
+    assert entry.runtime_data.states[group_id]["display_history_pending"]
+    for minute, value in ((7, 12), (12, 14)):
+        freezer.move_to(now + timedelta(minutes=minute))
+        set_energy(hass, "sensor.main_energy", value)
+        freezer.move_to(now + timedelta(minutes=minute + 4))
+        do_adhoc_statistics(hass, start=now + timedelta(minutes=minute - 2))
+        await async_wait_recording_done(hass)
+    await enable_entity(hass, display_id)
+    assert_value(hass, display_id, 4)
+    assert "display_history_pending" not in entry.runtime_data.states[group_id]
+    freezer.move_to(now + timedelta(minutes=17))
+    set_energy(hass, "sensor.main_energy", 15)
+    freezer.move_to(now + timedelta(minutes=21))
+    do_adhoc_statistics(hass, start=now + timedelta(minutes=15))
+    await async_wait_recording_done(hass)
+    rows = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        now,
+        None,
+        {energy_id, display_id},
+        "5minute",
+        None,
+        {"state", "sum"},
+    )
+    assert rows[display_id] == rows[energy_id]
+    assert [row["sum"] for row in rows[display_id]] == [0, 2, 4, 5]
+    states = await hass.async_add_executor_job(
+        partial(get_significant_states, include_start_time_state=False),
+        hass,
+        now + timedelta(minutes=6),
+        now + timedelta(minutes=15),
+        [display_id],
+    )
+    assert [float(row.state) for row in states[display_id]] == [2, 4]
+
+
 @pytest.mark.parametrize("group_type", [GROUP_SUM, GROUP_DIFFERENCE])
 async def test_backfill_energy_display_on_existing_group(
     recorder_mock: Recorder,
@@ -4191,7 +4415,9 @@ async def test_backfill_energy_display_on_existing_group(
     group_type: str,
 ) -> None:
     """Expose recorded states and older hourly statistics when enabling the display."""
-    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
     oldest = now - timedelta(days=recorder_mock.keep_days + 1)
     freezer.move_to(now + timedelta(minutes=1))
     await hass.async_start()
@@ -4393,6 +4619,7 @@ async def test_history_and_recorder_continuation(
         *,
         deviation_entity_id: str | None,
         display_entity_id: str | None,
+        display_history: DisplayHistory | None,
     ) -> None:
         """Interrupt the import during deviation insertion or after commit."""
         save = partial(
@@ -4402,6 +4629,7 @@ async def test_history_and_recorder_continuation(
             history,
             deviation_entity_id=deviation_entity_id,
             display_entity_id=display_entity_id,
+            display_history=display_history,
         )
         if interruption == "before_commit":
             from_stats = StatisticsShortTerm.from_stats
