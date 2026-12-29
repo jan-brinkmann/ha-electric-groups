@@ -34,11 +34,15 @@ def _group_diagnostics(
         if status is None:
             status = SourceStatus.untracked(len(group.data[CONF_SOURCES][kind]))
         attributes = status.attributes()
-        entities = sorted(set(status.missing_sources) | set(status.pending_reports))
+        entities = sorted(
+            set(status.missing_sources)
+            | set(status.pending_reports)
+            | set(status.outside_window)
+        )
         aliases = {
             entity: f"source_{index}" for index, entity in enumerate(entities, 1)
         }
-        for key in ("missing_sources", "pending_reports"):
+        for key in ("missing_sources", "pending_reports", "outside_window"):
             if key in attributes:
                 attributes[key] = [aliases[entity] for entity in attributes[key]]
         data[kind.value] = {"status": status.state.value, **attributes}

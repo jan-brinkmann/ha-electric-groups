@@ -21,6 +21,7 @@ from homeassistant.components.recorder.db_schema import (
     StatisticsRuns,
     StatisticsShortTerm,
 )
+from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.components.recorder.models import (
     StatisticData,
     StatisticMeanType,
@@ -55,8 +56,14 @@ from sqlalchemy import delete, desc, func, literal, or_, select, union_all, upda
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 
-from .energy import EnergyState, MeterCheckpoint, energy_deviation
-from .sources import Reading, SourceWeights
+from .energy import (
+    EnergyAccumulator,
+    EnergyState,
+    MeterCheckpoint,
+    energy_deviation,
+)
+from .membership import UNRESTRICTED, MembershipWindow
+from .sources import Reading, SourceWeights, read_measurement
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _UNIT = UnitOfEnergy.KILO_WATT_HOUR
@@ -95,34 +102,130 @@ class RecordedReading:
     total: float
 
 
+@dataclass(frozen=True)
+class _PartialInterval:
+    """Meter readings and consumption for the portion of a five-minute bucket used."""
+
+    opening: Reading
+    closing: Reading
+    change: float
+
+
+type _WindowEdges = tuple[_PartialInterval | None, _PartialInterval | None]
+
+
+def _read_partial_interval(
+    recorder: Recorder, entity_id: str, start: float, end: float
+) -> _PartialInterval | None:
+    """Use retained meter states for a partial interval, excluding its end instant."""
+    states = get_significant_states(
+        recorder.hass,
+        dt_util.utc_from_timestamp(start),
+        dt_util.utc_from_timestamp(end),
+        [entity_id],
+        significant_changes_only=False,
+    )
+    accumulator = EnergyAccumulator()
+    opening = closing = None
+    for state in states.get(entity_id, ()):
+        if isinstance(state, dict):
+            continue
+        reading = read_measurement(state, SensorDeviceClass.ENERGY)
+        if reading is None:
+            continue
+        if opening is None:
+            opening = reading
+        if accumulator.update(
+            entity_id,
+            reading,
+            1,
+            state.attributes.get(ATTR_STATE_CLASS) == SensorStateClass.TOTAL_INCREASING,
+        ):
+            closing = reading
+    if opening is None or closing is None:
+        return None
+    return _PartialInterval(opening, closing, accumulator.total)
+
+
+def _window_edges(
+    recorder: Recorder, entity_id: str, window: MembershipWindow, through: float
+) -> _WindowEdges:
+    """Read only the incomplete buckets at membership boundaries.
+
+    When both times fall in one bucket, the opening interval covers the entire
+    window. A missing state history leaves the complete statistics usable.
+    """
+    opening = closing = None
+    if isfinite(window.start) and window.start % _FIVE_MINUTES:
+        first_end = ceil(window.start / _FIVE_MINUTES) * _FIVE_MINUTES
+        if min(first_end, window.end) <= through:
+            opening = _read_partial_interval(
+                recorder, entity_id, window.start, min(first_end, window.end)
+            )
+        if window.end <= first_end:
+            return opening, None
+    if window.end <= through and window.end % _FIVE_MINUTES:
+        closing = _read_partial_interval(
+            recorder,
+            entity_id,
+            floor(window.end / _FIVE_MINUTES) * _FIVE_MINUTES,
+            window.end,
+        )
+    return opening, closing
+
+
+def _merge_window_edges(
+    ref: str,
+    window: MembershipWindow,
+    edges: _WindowEdges,
+    openings: dict[str, RecordedReading],
+    short_term: dict[float, dict[str, RecordedReading]],
+) -> None:
+    """Anchor partial changes to the adjacent Recorder sums on the five-minute grid."""
+    opening, closing = edges
+    if opening is not None:
+        end = ceil(window.start / _FIVE_MINUTES) * _FIVE_MINUTES
+        anchor = openings.get(ref)
+        total = anchor.total if anchor is not None else opening.change
+        openings[ref] = RecordedReading(opening.opening, total - opening.change)
+        short_term.setdefault(end, {})[ref] = RecordedReading(opening.closing, total)
+    if closing is None:
+        return
+    end = ceil(window.end / _FIVE_MINUTES) * _FIVE_MINUTES
+    previous = short_term.get(end - _FIVE_MINUTES, {}).get(ref)
+    if previous is None and window.start == end - _FIVE_MINUTES:
+        previous = openings.setdefault(ref, RecordedReading(closing.opening, 0.0))
+    if previous is not None:
+        short_term.setdefault(end, {})[ref] = RecordedReading(
+            closing.closing, previous.total + closing.change
+        )
+
+
 def combine_statistics(
     hourly: dict[str, list[StatisticsRow]],
     short_term: dict[str, list[StatisticsRow]],
     weights: SourceWeights,
     *,
     state_since: float | None = None,
+    windows: dict[str, MembershipWindow] | None = None,
+    edges: dict[str, _WindowEdges] | None = None,
 ) -> History:
     """Combine sums and compare contemporaneous meter readings at interval ends.
 
-    Energy carries forward the last known consumption sum. Deviation requires a
-    valid reading for every configured source in the interval being compared.
+    Count complete intervals and any retained partial boundary readings. Carry
+    the final sum and comparison forward after membership ends.
     """
     result = History()
-    events: dict[float, dict[str, RecordedReading]] = {}
+    windows = windows or {}
     latest: dict[str, RecordedReading] = {}
     deviation_samples = result.deviation.samples
     next_sample_end = None
-    for rows, duration, energy_rows, deviation_rows in (
-        (hourly, _HOUR, result.energy.hourly, result.deviation.hourly),
-        (
-            short_term,
-            _FIVE_MINUTES,
-            result.energy.short_term,
-            result.deviation.short_term,
-        ),
-    ):
-        interval_readings: dict[float, dict[str, RecordedReading]] = {}
+    intervals: dict[int, dict[float, dict[str, RecordedReading]]] = {}
+    first_readings: dict[str, tuple[float, RecordedReading]] = {}
+    for rows, duration in ((hourly, _HOUR), (short_term, _FIVE_MINUTES)):
+        interval_readings = intervals[duration] = {}
         for ref, records in rows.items():
+            window = windows.get(ref, UNRESTRICTED)
             for row in records:
                 value, total = row.get("state"), row.get("sum")
                 if (
@@ -132,74 +235,123 @@ def combine_statistics(
                     or not isfinite(total)
                 ):
                     continue
-                end = row["start"] + duration
-                interval_readings.setdefault(end, {})[ref] = RecordedReading(
-                    Reading(value, row.get("last_reset")), total
-                )
+                interval_start = row["start"]
+                end = interval_start + duration
+                if end < window.start or end > window.end:
+                    continue
+                recorded = RecordedReading(Reading(value, row.get("last_reset")), total)
+                # The earliest sum at or after the start is an opening anchor.
+                # Prefer the five-minute reading when both resolutions meet here.
+                if window.start != UNRESTRICTED.start and (
+                    ref not in first_readings or end <= first_readings[ref][0]
+                ):
+                    first_readings[ref] = end, recorded
+                if window.covers_interval(interval_start, end):
+                    interval_readings.setdefault(end, {})[ref] = recorded
 
-        # Energy uses the five-minute reading in place of its hourly counterpart.
-        # Keep each interval's readings separately for the deviation comparison.
-        for end, readings in interval_readings.items():
-            events[end] = events[end] | readings if end in events else readings
-        latest.clear()
-        for end, updates in sorted(events.items()):
-            latest.update(updates)
-            sample_time = end - _SAMPLE_OFFSET
-            sample = (
-                duration == _FIVE_MINUTES
-                and state_since is not None
-                and sample_time >= state_since
+    openings = {ref: recorded for ref, (_, recorded) in first_readings.items()}
+    for ref, boundary_readings in (edges or {}).items():
+        _merge_window_edges(
+            ref, windows[ref], boundary_readings, openings, intervals[_FIVE_MINUTES]
+        )
+    opening_sums = {ref: row.total for ref, row in openings.items()}
+    opening_values = {ref: row.reading.value for ref, row in openings.items()}
+    hourly_latest: dict[str, RecordedReading] = {}
+    total = 0.0
+    deviation = None
+    for end in sorted(intervals[_HOUR].keys() | intervals[_FIVE_MINUTES].keys()):
+        hourly_updates = intervals[_HOUR].get(end, {})
+        short_updates = intervals[_FIVE_MINUTES].get(end, {})
+        latest.update(hourly_updates)
+        latest.update(short_updates)
+        # Preserve hourly roll-ups for unrestricted meters. A restricted meter
+        # must carry the same final change forward at both resolutions.
+        hourly_latest.update(hourly_updates)
+        if windows:
+            hourly_latest.update(
+                (ref, row) for ref, row in short_updates.items() if ref in windows
             )
-            emit_statistic = end in interval_readings
-            if not (emit_statistic or sample):
+        total = fsum(
+            weights[ref] * (row.total - opening_sums.get(ref, 0.0))
+            for ref, row in latest.items()
+        )
+        for duration, readings, energy_rows, deviation_rows in (
+            (_HOUR, hourly_updates, result.energy.hourly, result.deviation.hourly),
+            (
+                _FIVE_MINUTES,
+                short_updates,
+                result.energy.short_term,
+                result.deviation.short_term,
+            ),
+        ):
+            if not readings:
                 continue
-            total = fsum(weights[ref] * row.total for ref, row in latest.items())
-            compared_readings = interval_readings.get(end, updates)
+            expected = weights.keys()
+            if windows:
+                expected = {
+                    ref
+                    for ref in weights
+                    if windows.get(ref, UNRESTRICTED).covers_interval(
+                        end - duration, end
+                    )
+                }
+                if edges:
+                    expected.update(readings.keys() & edges.keys())
+            interval_total = total
+            if duration == _HOUR:
+                interval_total = fsum(
+                    weights[ref] * (row.total - opening_sums.get(ref, 0.0))
+                    for ref, row in hourly_latest.items()
+                )
+            # The comparison must carry the same final readings as the total.
+            compared = hourly_latest if duration == _HOUR else latest
             deviation = (
                 energy_deviation(
-                    total,
+                    interval_total,
                     (
-                        weights[ref] * row.reading.value
-                        for ref, row in compared_readings.items()
+                        weights[ref]
+                        * (row.reading.value - opening_values.get(ref, 0.0))
+                        for ref, row in compared.items()
                     ),
                 )
-                if compared_readings.keys() == weights.keys()
+                if readings.keys() == expected
                 else None
             )
-            if emit_statistic:
-                start = dt_util.utc_from_timestamp(end - duration)
-                energy_rows.append(StatisticData(start=start, state=total, sum=total))
-                if deviation is not None:
-                    # The recorded meter readings give one comparison per interval.
-                    deviation_rows.append(
-                        StatisticData(
-                            start=start, mean=deviation, min=deviation, max=deviation
-                        )
+            start = dt_util.utc_from_timestamp(end - duration)
+            energy_rows.append(
+                StatisticData(start=start, state=interval_total, sum=interval_total)
+            )
+            if deviation is not None:
+                deviation_rows.append(
+                    StatisticData(
+                        start=start, mean=deviation, min=deviation, max=deviation
                     )
-            if sample:
-                # Keep the sample on the carry-forward side of Recorder's
-                # strict cutoff one microsecond before the next interval.
-                result.energy.samples.append((sample_time, total))
-                if (
-                    next_sample_end is not None
-                    and end > next_sample_end
-                    and deviation_samples
-                    and deviation_samples[-1][1] is not None
-                ):
-                    deviation_samples.append((next_sample_end - _SAMPLE_OFFSET, None))
-                if deviation is not None:
-                    # Leave room for a gap marker before Recorder's cutoff.
-                    deviation_samples.append((sample_time - _SAMPLE_OFFSET, deviation))
-                elif deviation_samples and deviation_samples[-1][1] is not None:
-                    deviation_samples.append((sample_time, None))
-                next_sample_end = end + (_FIVE_MINUTES if emit_statistic else _HOUR)
+                )
+        sample_time = end - _SAMPLE_OFFSET
+        if state_since is None or sample_time < state_since:
+            continue
+        # Keep the sample on the carry-forward side of Recorder's strict cutoff.
+        result.energy.samples.append((sample_time, total))
+        if (
+            next_sample_end is not None
+            and end > next_sample_end
+            and deviation_samples
+            and deviation_samples[-1][1] is not None
+        ):
+            deviation_samples.append((next_sample_end - _SAMPLE_OFFSET, None))
+        if deviation is not None:
+            # Leave room for a gap marker before Recorder's cutoff.
+            deviation_samples.append((sample_time - _SAMPLE_OFFSET, deviation))
+        elif deviation_samples and deviation_samples[-1][1] is not None:
+            deviation_samples.append((sample_time, None))
+        next_sample_end = end + (_FIVE_MINUTES if short_updates else _HOUR)
 
     if deviation_samples and deviation_samples[-1][1] is not None:
         # End the deviation before Recorder looks up the next interval's start.
         deviation_samples.append((deviation_samples[-1][0] + _SAMPLE_OFFSET, None))
 
     result.state = EnergyState(
-        total=fsum(weights[ref] * row.total for ref, row in latest.items()),
+        total=total,
         meters={
             ref: MeterCheckpoint(
                 value=row.reading.value,
@@ -210,6 +362,14 @@ def combine_statistics(
         },
         history_imported=False,
     )
+    for ref, window in windows.items():
+        if (meter := result.state["meters"].get(ref)) is None:
+            continue
+        if ref in openings:
+            meter["window_start"] = window.start
+            meter["opening_value"] = opening_values[ref]
+        if isfinite(window.end):
+            meter["window_end"] = window.end
     return result
 
 
@@ -307,12 +467,84 @@ def _energy_sums_at(
     )
 
 
+def read_member_energy(
+    recorder: Recorder,
+    entity_ids: set[str],
+    start: datetime,
+    end: datetime,
+    rolling: bool,
+    windows: dict[str, MembershipWindow],
+    membership_only: bool,
+) -> dict[str, float | None]:
+    """Intersect the selected period with each window and batch matching bounds.
+
+    The current meter view requests the full recorded membership of restricted
+    devices. A period entirely outside membership has zero consumption.
+    """
+    readings: dict[str, float | None] = {}
+    periods: dict[tuple[datetime, datetime, bool], set[str]] = {}
+    start_ts, end_ts = start.timestamp(), end.timestamp()
+    for entity_id in entity_ids:
+        if membership_only and entity_id not in windows:
+            continue
+        window = windows.get(entity_id, UNRESTRICTED)
+        opening = max(start_ts, window.start)
+        closing = min(end_ts, window.end)
+        if opening >= closing:
+            readings[entity_id] = 0.0
+            continue
+        bounds = (
+            dt_util.utc_from_timestamp(opening),
+            dt_util.utc_from_timestamp(closing),
+            membership_only and window.start == UNRESTRICTED.start,
+        )
+        periods.setdefault(bounds, set()).add(entity_id)
+    for (opening_date, closing_date, from_origin), ids in periods.items():
+        readings.update(
+            read_period_energy(
+                recorder,
+                ids,
+                opening_date,
+                closing_date,
+                rolling and opening_date == start and closing_date == end,
+                from_origin,
+            )
+        )
+    for entity_id in entity_ids & windows.keys():
+        window = windows[entity_id]
+        if window.start >= end_ts or window.end <= start_ts:
+            continue
+        # A selected period may cut off one or both membership boundaries.
+        clipped = MembershipWindow(
+            window.start if window.start >= start_ts else UNRESTRICTED.start,
+            window.end if window.end <= end_ts else UNRESTRICTED.end,
+        )
+        opening, closing = _window_edges(recorder, entity_id, clipped, end_ts)
+        if opening is None and closing is None:
+            continue
+        value = readings.get(entity_id)
+        if value is None:
+            # A short membership can contain no complete statistics interval.
+            first = ceil(max(start_ts, window.start) / _FIVE_MINUTES)
+            last = floor(min(end_ts, window.end) / _FIVE_MINUTES)
+            if first < last:
+                continue
+            value = 0.0
+        readings[entity_id] = (
+            value
+            + (opening.change if opening else 0.0)
+            + (closing.change if closing else 0.0)
+        )
+    return readings
+
+
 def read_period_energy(
     recorder: Recorder,
     entity_ids: set[str],
     start: datetime,
     end: datetime,
     rolling: bool = False,
+    from_origin: bool = False,
 ) -> dict[str, float | None]:
     """Read changes in recorded energy sums in kWh on the Recorder read executor.
 
@@ -321,6 +553,7 @@ def read_period_energy(
     between distinct observations inside the period, treating a copied hourly
     sum as the same observation. Return None for a meter with data but without
     two comparable sums. Omit meters without a completed statistic in the period.
+    For a membership without a start date, use the complete recorded sum.
     """
     if not entity_ids:
         return {}
@@ -408,6 +641,12 @@ def read_period_energy(
         ends = tuple(closing_sums.get(key) for key in keys)
         if not any(ends):
             continue
+        if from_origin:
+            last = max((sample for sample in ends if sample), key=lambda row: row.end)
+            value = EnergyConverter.convert(last.total, last.unit, _UNIT)
+            if isfinite(value):
+                readings[entity_id] = value
+            continue
         pairs = zip(starts, ends, strict=True) if rolling else product(starts, ends)
         window = max(
             (
@@ -420,7 +659,7 @@ def read_period_energy(
         )
         if window is None:
             first = first_sums.get(entity_id)
-            last: _PeriodSum | None = max(
+            last = max(
                 (sample for sample in ends if sample), key=lambda sample: sample.end
             )
             if (
@@ -448,6 +687,7 @@ def prepare_history(
     source_ids: dict[str, str],
     weights: SourceWeights,
     pending: EnergyState | None,
+    windows: dict[str, MembershipWindow] | None = None,
 ) -> History | None:
     """Read both series or confirm a previously committed import."""
     if (row := _last_target_row(recorder, entity_id)) is not None:
@@ -458,13 +698,14 @@ def prepare_history(
             return None
         raise HomeAssistantError(f"{entity_id} already has Recorder statistics")
 
-    return _read_member_history(recorder, source_ids, weights)
+    return _read_member_history(recorder, source_ids, weights, windows)
 
 
 def _read_member_history(
     recorder: Recorder,
     source_ids: dict[str, str],
     weights: SourceWeights,
+    windows: dict[str, MembershipWindow] | None,
 ) -> History:
     """Build both series through Recorder's latest completed statistics run."""
     refs_by_id = {entity_id: ref for ref, entity_id in source_ids.items()}
@@ -504,9 +745,29 @@ def _read_member_history(
         )
         series.append({refs_by_id[key]: values for key, values in rows.items()})
     retention_start = dt_util.utcnow() - timedelta(days=recorder.keep_days)
-    return combine_statistics(
-        series[0], series[1], weights, state_since=retention_start.timestamp()
+    edges = {
+        ref: _window_edges(recorder, source_ids[ref], window, short_end.timestamp())
+        for ref, window in (windows or {}).items()
+        if ref in source_ids and window.end > retention_start.timestamp()
+    }
+    history = combine_statistics(
+        series[0],
+        series[1],
+        weights,
+        state_since=retention_start.timestamp(),
+        windows=windows,
+        edges=edges,
     )
+    if windows:
+        # A finished member contributes to the total but has no live checkpoint.
+        now = dt_util.utcnow().timestamp()
+        for ref, window in windows.items():
+            if (
+                not window.contains(now)
+                and (meter := history.state["meters"].pop(ref, None)) is not None
+            ):
+                history.state.setdefault("expired_readings", {})[ref] = meter
+    return history
 
 
 def rebuild_history(
@@ -516,9 +777,10 @@ def rebuild_history(
     weights: SourceWeights,
     *,
     deviation_entity_id: str | None = None,
+    windows: dict[str, MembershipWindow] | None = None,
 ) -> EnergyState:
     """Replace both group histories and return the checkpoint for live readings."""
-    history = _read_member_history(recorder, source_ids, weights)
+    history = _read_member_history(recorder, source_ids, weights, windows)
     write_history(
         recorder,
         entity_id,
@@ -564,7 +826,7 @@ def write_history(
     deviation_entity_id: str | None = None,
 ) -> None:
     """Commit eligible series together, preserving existing deviation on import."""
-    has_readings = bool(history.state["meters"])
+    has_readings = bool(history.energy.hourly or history.energy.short_term)
     if not replace and not has_readings:
         return
     if not replace and _last_target_row(recorder, entity_id) is not None:

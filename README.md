@@ -18,6 +18,7 @@ Electric Groups combines energy consumption (kWh) and power draw (W) from differ
 ## Core features
 
 - Add up energy consumption and current power draw from selected devices and individual sensors in **sum groups**.
+- Limit each device's contribution to group energy, power and the active device count to a date range.
 - Calculate the remaining consumption in **difference groups** by subtracting selected readings from the total measured by an upstream meter.
 - Import or rebuild **energy history** from recorded statistics for the **Energy Dashboard**. This lets you combine consumption before and after a meter replacement.
 - Compare live readings and energy use for preset or custom periods in the **members overview**. Sort members and filter them by energy use or on/off state.
@@ -92,13 +93,29 @@ When you save a group, it includes all enabled, compatible sensors from each sel
 
 A sum group sensor is unavailable if you select no entities for that measurement.
 
+### Membership windows
+
+Enable **Configure membership windows** when creating or editing a group. Add a row for each device you want to limit. Select a **Start date**, an **End date**, or both. Each date can include a time to the minute. A date without a time includes the whole day in Home Assistant’s time zone. Membership begins at the **Start time** and ends at the **End time**. For a meter replacement at 10:17, set the old meter’s end time and the new meter’s start time to 10:17.
+
+Membership is unlimited by default, including for existing groups. Remove a row to clear the limit. The dates apply to all selected energy and power sensors on the device, including individually selected sensors. A difference group's base device and standalone sensors contribute throughout.
+
+At the start of membership the group uses the current meter reading as its baseline. After membership ends the group retains the energy accumulated so far. Power and the active device count update automatically at both boundaries. **Require all entities** checks only the sources currently in their windows. The group switch uses the device selection.
+
+Energy history imports, confirmed rebuilds and the members overview use recorded consumption statistics. When a boundary falls inside a five-minute interval, the integration uses retained meter readings for the part of the interval within membership. If these readings are missing, it uses the consumption between the available statistical observations inside the window.
+
+You can add, edit or remove windows at any time. Saving preserves the recorded energy history. To apply the changes to past readings, enable **Rebuild energy history** when editing the group and confirm the rebuild. You can also do this later.
+
+### Members overview
+
 The configuration link under **Device info** on the group device page opens the members overview. The tables show group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation and any notices about missing values or pending meter reports. The base device of a difference group and sensors without a device have separate tables. Select a device name to open its page, or select **Energy** or **Power** beneath it to open the corresponding entity. The measurements under **Group readings** also link to their entities. For sensors without a device, select the sensor name.
 
 Use **Energy period** to view the group's and its meters' energy for today, yesterday, this week, the current or previous month, the current or previous calendar year, or the last 24 hours, 7 days, 30 days, or 365 days. Calendar periods use Home Assistant's time zone, with weeks starting on Monday. Rolling periods count back in 24-hour days. The period applies to energy sorting as well.
 
 Each preset fills **Start date** and **End date** with the corresponding dates. Edit either field or select **Custom range** to choose whole calendar days in Home Assistant's time zone, including the end date. Periods that reach today include the data available so far.
 
-The browser remembers the selection and restores your last custom dates when you select **Custom range** again. The default **Current meter readings** displays the meter readings as reported by the devices and the group's current energy value. A device's reading includes any consumption it counted before Home Assistant began recording it.
+The browser remembers the selection and restores your last custom dates when you select **Custom range** again. The default **Current meter readings** displays the group's current energy value and the reported meter readings of unrestricted devices. These readings can include consumption from before Home Assistant began recording.
+
+For devices with a window, the default view shows the recorded energy used during membership. Selecting a period limits consumption to the overlap with the window. A period entirely outside the window shows 0 kWh. Current power appears only during membership.
 
 Turn on **Show only members with energy usage** to show devices and standalone member sensors with more than 0 kWh in the selected period. For a device, the filter uses the unrounded sum of the available period readings from its contributing energy sensors. The switch is off by default and your browser remembers the setting.
 
@@ -114,9 +131,11 @@ Turn on **Ignore name prefixes** to sort `MQTT Bathroom` under B (for Bathroom).
 
 The defaults come from `custom_components/electric_groups/name_prefixes.txt`. Home Assistant reads changes to this file the next time it starts. An empty or missing file gives you an empty default list. You can enter your own prefixes or save an empty list in the configuration dialog.
 
-The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and as **Deviation (current)** in the members overview. It shows the group's current energy reading minus the latest confirmed meter readings combined in kWh. A sum group adds its meter readings. A difference group subtracts its member readings from the base reading. The calculation uses unrounded values. The deviation is available when group energy and a confirmed reading from every energy meter are available.
+The **Deviation** diagnostic sensor is disabled by default. You can enable it under **Settings → Devices & services → Entities**. Once enabled, it appears on the group device and as **Deviation (current)** in the members overview. It subtracts the confirmed meter readings, combined according to their roles, from the group’s current energy value. The calculation uses unrounded readings.
 
-Importing or rebuilding energy history also calculates historical deviations from the selected sources' readings at the same interval end. Five-minute deviations require a five-minute reading from each source. Intervals with missing readings have gaps. Recorder stores the results even if the diagnostic sensor is still disabled, provided Recorder includes the entity. A confirmed rebuild can replace existing deviation history.
+For a member with a start date, the comparison uses the change since the opening reading. After a meter reset, it uses the new meter reading. After membership ends, the comparison retains the final reading within the window. Deviation requires confirmed readings from all currently included energy meters.
+
+Importing or rebuilding energy history also calculates historical deviations from the meters included in each interval. Intervals with missing readings have gaps. Recorder stores the results even if the diagnostic sensor is still disabled, provided Recorder includes the entity. A confirmed rebuild can replace existing deviation history.
 
 ### Group switch
 
@@ -128,7 +147,7 @@ By default, the group switch shows **On** as soon as at least one of its control
 
 ### Active devices
 
-The **Active devices** sensor appears on the group device page and in the members overview. By default, a member counts once when at least one of its own relays or lights is on. You can also add devices with a switch or light and no meter. A difference group counts its subtracting members only.
+The **Active devices** sensor appears on the group device page and in the members overview. By default, a member counts once when at least one of its own relays or lights is on. You can also add devices with a switch or light and no meter. A difference group counts its subtracting members only. The member's window applies to every on/off detection method.
 
 Each member's count appears next to its device name. Turn on **Show only active devices** to see members with a confirmed contribution to the total. The switch is off by default. Your browser remembers the setting.
 
@@ -178,7 +197,8 @@ Under **Diagnostic** on the group device page, **Energy source status** and **Po
 
 | Status | Measurement | Require all entities | Meaning |
 | --- | --- | --- | --- |
-| All sources available | Energy and power | On or off | Every configured source has a valid reading. The group sensor is available. |
+| All sources available | Energy and power | On or off | Every currently included source has a valid reading. The group sensor is available. |
+| All sources outside their membership windows | Energy and power | On or off | The sum group shows its accumulated energy and 0 W. |
 | Measurement from some sources | Energy and power | Off | Only some sources contribute to the group value. The details show missing readings and pending confirmations. A difference group has at least one valid base power reading when it shows power. |
 | Required sources missing | Energy and power | On | Only some sources have valid readings. The group sensor is unavailable because the group requires readings from every source. |
 | No readings available | Energy and power | On or off | The group has at least one configured source for this measurement, and none currently has a usable reading. The details show any pending confirmations. With the switch off, the accumulated energy reading can remain available and a sum group shows 0 W. |
@@ -188,7 +208,7 @@ Under **Diagnostic** on the group device page, **Energy source status** and **Po
 | No base power reading available | Power in a difference group | On or off | None of the base device's power sources has a valid reading. Group power is unavailable even with the switch off. |
 | Measurement sensor inactive | Energy and power | On or off | Sources are configured and the corresponding group sensor is inactive, for example when its entity is disabled in Home Assistant. |
 
-Open either status to see the number of available and configured sources and the entity IDs with missing readings or pending reports. The diagnostics download includes the same status information and uses generic labels for the sources.
+Open either status to see the number of available and currently included sources and the entity IDs with missing readings, pending reports or expired or future membership windows. The diagnostics download includes the same status information and uses generic labels for the sources.
 
 If all energy entities show valid readings again after an outage and some reports are still missing after one minute, the group appears under **Settings → Repairs**. After a restart, the wait begins once Home Assistant has finished starting and all energy entities are available again.
 

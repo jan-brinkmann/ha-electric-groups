@@ -18,6 +18,7 @@ Electric Groups fasst in Home Assistant Energieverbrauch (kWh) und Leistungsaufn
 ## Kernfunktionen
 
 - Mit **Summengruppen** den Verbrauch und die aktuelle Leistung ausgewählter Geräte und einzelner Sensoren addieren.
+- Die Mitgliedschaft von Geräten für Energie, Leistung und die Anzahl eingeschalteter Geräte auf einen Zeitraum begrenzen.
 - In **Differenzgruppen** die Messwerte ausgewählter Verbraucher vom Gesamtwert eines vorgeschalteten Zählers abziehen und so den Restverbrauch ermitteln.
 - Die **Energiehistorie** aus aufgezeichneten Statistiken für das **Energie-Dashboard** übernehmen oder neu aufbauen. So lässt sich auch der Verbrauch vor und nach einem Zählerwechsel zusammenführen.
 - In der **Mitgliederübersicht** aktuelle Messwerte und den Verbrauch für voreingestellte oder eigene Zeiträume vergleichen. Mitglieder sortieren und nach Verbrauch oder Einschaltzustand filtern.
@@ -92,13 +93,29 @@ Wenn du ein Gerät als Mitglied auswählst, übernimmt die Gruppe beim Speichern
 
 Bei einer Summengruppe bleibt der Gruppensensor für eine Messgröße ohne ausgewählte Entitäten nicht verfügbar.
 
+### Zeitfenster für die Mitgliedschaft
+
+Aktiviere beim Erstellen oder Bearbeiten einer Gruppe **Zeitfenster konfigurieren**. Füge für jedes befristete Gerät einen Eintrag hinzu. Wähle ein **Startdatum**, ein **Enddatum** oder beide. Zu jedem Datum kannst du eine Uhrzeit auf die Minute genau angeben. Ohne Uhrzeit zählt der ganze Tag in der Zeitzone von Home Assistant. Mit Uhrzeit beginnt die Mitgliedschaft zur **Startzeit** und endet genau zur **Endzeit**. Bei einem Zählerwechsel um 10:17 Uhr wählst du für den alten Zähler 10:17 Uhr als Endzeit und für den neuen als Startzeit.
+
+Ohne Eintrag gilt die Mitgliedschaft unbegrenzt. Das gilt auch für bestehende Gruppen. Entferne den Eintrag, um eine Begrenzung aufzuheben. Die Daten gelten für alle ausgewählten Energie- und Leistungssensoren des Geräts, auch bei Einzelauswahl. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät zählen durchgehend.
+
+Zu Beginn der Mitgliedschaft setzt die Gruppe beim aktuellen Zählerstand an. Nach dem Ende bleibt der bisherige Verbrauch erhalten. Die Leistung und die Anzahl eingeschalteter Geräte wechseln an beiden Grenzen automatisch. **Alle Entitäten erforderlich** berücksichtigt nur die gerade aktiven Messquellen. Der Gruppenschalter richtet sich nach der Geräteauswahl.
+
+Beim **Import**, beim bestätigten **Neuaufbau der Energiehistorie** und in der Mitgliederübersicht verwendet die Gruppe die aufgezeichneten Verbrauchsstatistiken. Liegt eine Zeitgrenze innerhalb eines Fünf-Minuten-Intervalls, nutzt die Integration die gespeicherten Zählerstände für den Teil des Intervalls innerhalb der Mitgliedschaft. Fehlen diese Zählerstände, zählt der Verbrauch zwischen den verfügbaren Statistikwerten innerhalb des Zeitfensters.
+
+Du kannst Zeitfenster jederzeit hinzufügen, ändern oder entfernen. Die bisherige Energiehistorie bleibt beim Speichern erhalten. Für eine rückwirkende Neuberechnung aktiviere beim Bearbeiten **Energiehistorie neu aufbauen** und bestätige den Neuaufbau. Das geht auch später.
+
+### Mitgliederübersicht
+
 Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Die Tabellen zeigen die Gruppen- und Sensorwerte einheitlich in kWh für Energie und in W für Leistung. Pro Sensor stehen dort seine Rolle in der Berechnung und bei Bedarf ein Hinweis auf fehlende Werte oder ausstehende Zählerstandsmeldungen. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät haben eigene Tabellen. Ein Klick auf den Gerätenamen öffnet die Geräteseite. Über **Energie** oder **Leistung** darunter öffnest du die jeweilige Entität. Unter **Gruppenwerte** sind die Messgrößen ebenfalls verlinkt. Sensoren ohne Gerät öffnest du über ihren Namen.
 
 Unter **Zeitraum für den Energieverbrauch** kannst du den Verbrauch der Gruppe und ihrer Zähler für heute, gestern, diese Woche, den aktuellen oder letzten Monat, das aktuelle oder letzte Kalenderjahr oder für die letzten 24 Stunden, 7 Tage, 30 Tage oder 365 Tage anzeigen. Kalenderzeiträume folgen der Zeitzone von Home Assistant und Wochen beginnen am Montag. Rollierende Zeiträume zählen in 24-Stunden-Tagen zurück. Die Sortierung nach Energieverbrauch verwendet ebenfalls den ausgewählten Zeitraum.
 
 Jede Zeitraumvorauswahl füllt **Startdatum** und **Enddatum** passend aus. Ändere eines der Felder oder wähle **Benutzerdefiniert**, um Kalendertage in der Zeitzone von Home Assistant festzulegen. Das Enddatum zählt mit. Reicht der Zeitraum bis heute, fließen die bisher aufgezeichneten Werte des laufenden Tages ein.
 
-Der Browser merkt sich die Auswahl. Wenn du erneut **Benutzerdefiniert** auswählst, stellt er deinen zuletzt eingegebenen Zeitraum wieder her. Die Vorgabe **Aktuelle Zählerstände** zeigt die von den Geräten gemeldeten Zählerstände und den aktuellen Energiewert der Gruppe. Im Gerätezählerstand ist auch der Verbrauch enthalten, den das Gerät vor Beginn der Aufzeichnung in Home Assistant bereits gezählt hat.
+Der Browser merkt sich die Auswahl. Wenn du erneut **Benutzerdefiniert** auswählst, stellt er deinen zuletzt eingegebenen Zeitraum wieder her. Die Vorgabe **Aktuelle Zählerstände** zeigt den aktuellen Energiewert der Gruppe und für unbegrenzte Geräte den gemeldeten Zählerstand. Dieser kann auch Verbrauch vor Beginn der Aufzeichnung enthalten.
+
+Bei Geräten mit Zeitfenster zeigt die Übersicht auch in der Standardansicht den aufgezeichneten Verbrauch während der Mitgliedschaft. Bei einer Zeitraumwahl zählt nur die Überschneidung mit dem Zeitfenster. Liegen beide Zeiträume vollständig auseinander, zeigt die Übersicht 0 kWh. Die aktuelle Leistung erscheint nur während der Mitgliedschaft.
 
 Mit **Nur Mitglieder mit Verbrauch** siehst du nur Geräte und Sensoren ohne Gerät mit einem Verbrauch über 0 kWh im gewählten Zeitraum. Bei einem Gerät zählt die ungerundete Summe der verfügbaren Verbrauchswerte seiner Energiesensoren, die zur Gruppenberechnung beitragen. Der Schalter ist standardmäßig aus und der Browser merkt sich die Einstellung.
 
@@ -114,9 +131,11 @@ Mit **Namenspräfixe ignorieren** wird `MQTT Badezimmer` unter B (für Badezimme
 
 Die Vorgaben stehen in `custom_components/electric_groups/name_prefixes.txt`. Home Assistant liest Änderungen an dieser Datei beim nächsten Start ein. Bei einer leeren oder fehlenden Datei ist die Vorgabe leer. Du kannst im Konfigurationsdialog eigene Präfixe eintragen oder eine leere Liste speichern.
 
-Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und als **Abweichung (aktuell)** in der Mitgliederübersicht. Er zeigt den aktuellen Energiewert der Gruppe abzüglich der zuletzt bestätigten Zählerstände in kWh. Bei einer Summengruppe werden die Zählerstände addiert. Bei einer Differenzgruppe werden die Mitglieder vom Basiswert abgezogen. Die Berechnung verwendet ungerundete Werte. Die Abweichung ist verfügbar, sobald der Gruppenwert und für jeden Energiezähler ein bestätigter Stand vorliegen.
+Der Diagnosesensor **Abweichung** ist standardmäßig deaktiviert. Aktiviere ihn bei Bedarf unter **Einstellungen → Geräte & Dienste → Entitäten**. Nach der Aktivierung erscheint er auf dem Gruppengerät und als **Abweichung (aktuell)** in der Mitgliederübersicht. Er zieht die nach Rolle verrechneten, bestätigten Zählerstände vom aktuellen Energiewert der Gruppe ab. Die Berechnung verwendet ungerundete Werte.
 
-Beim Übernehmen oder Neuaufbauen der Energiehistorie berechnet die Integration auch die historischen Abweichungen. Sie verwendet die Zählerstände aller gewählten Quellen zum selben Intervallende. Für Fünf-Minuten-Abweichungen benötigt sie Fünf-Minuten-Werte aller Quellen. Fehlende Vergleichswerte bleiben als Lücken erhalten. Die Berechnung erfolgt auch für einen noch deaktivierten Diagnosesensor, sofern der Recorder die Entität einschließt. Bereits vorhandene Abweichungsdaten lassen sich durch einen bestätigten Neuaufbau ersetzen.
+Bei einem Mitglied mit Startdatum zählt für die Abweichung nur die Änderung seit dem Anfangsstand. Nach einem Zählerreset gilt der neue Zählerstand. Nach dem Ende der Mitgliedschaft bleibt der letzte Vergleichswert im Zeitfenster erhalten. Die Abweichung benötigt bestätigte Messwerte aller aktuell berücksichtigten Energiezähler.
+
+Beim Übernehmen oder Neuaufbauen der Energiehistorie berechnet die Integration auch die historischen Abweichungen. Sie verwendet die Zählerstände der im jeweiligen Intervall berücksichtigten Quellen. Fehlende Vergleichswerte bleiben als Lücken erhalten. Die Berechnung erfolgt auch für einen noch deaktivierten Diagnosesensor, sofern der Recorder die Entität einschließt. Bereits vorhandene Abweichungsdaten lassen sich durch einen bestätigten Neuaufbau ersetzen.
 
 ### Gruppenschalter
 
@@ -128,7 +147,7 @@ Standardmäßig zeigt der Gruppenschalter **Ein**, sobald mindestens eine seiner
 
 ### Eingeschaltete Geräte
 
-Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Standardmäßig zählt jedes Mitglied einmal, wenn mindestens eines seiner eigenen Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählen nur die abzuziehenden Mitglieder.
+Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Standardmäßig zählt jedes Mitglied einmal, wenn mindestens eines seiner eigenen Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählen nur die abzuziehenden Mitglieder. Das Zeitfenster des Mitglieds gilt für alle Arten der Einschalterkennung.
 
 Neben dem Gerätenamen steht, mit welcher Anzahl das Mitglied zum Gesamtwert beiträgt. Aktiviere **Nur eingeschaltete Geräte**, um nur Mitglieder mit einem bestätigten Beitrag anzuzeigen. Der Schalter ist standardmäßig aus. Dein Browser merkt sich die Einstellung.
 
@@ -178,7 +197,8 @@ Unter **Diagnose** auf der Geräteseite zeigen **Status der Energiequellen** und
 
 | Status | Messgröße | Alle Entitäten erforderlich | Bedeutung |
 | --- | --- | --- | --- |
-| Alle Quellen verfügbar | Energie und Leistung | Ein oder aus | Alle konfigurierten Quellen liefern gültige Messwerte. Der Gruppensensor ist verfügbar. |
+| Alle Quellen verfügbar | Energie und Leistung | Ein oder aus | Alle aktuell berücksichtigten Quellen liefern gültige Messwerte. Der Gruppensensor ist verfügbar. |
+| Alle Quellen außerhalb ihres Zeitfensters | Energie und Leistung | Ein oder aus | Die Summengruppe zeigt den bisherigen Verbrauch und 0 W. |
 | Messwert aus einem Teil der Quellen | Energie und Leistung | Aus | Nur ein Teil der Quellen trägt zum Gruppenwert bei. Die Details zeigen fehlende Messwerte und ausstehende Bestätigungen. Bei der Leistung einer Differenzgruppe ist mindestens ein gültiger Basis-Leistungswert verfügbar. |
 | Erforderliche Quellen fehlen | Energie und Leistung | Ein | Nur ein Teil der Quellen liefert gültige Messwerte. Weil die Gruppe Werte von allen Quellen benötigt, ist der Gruppensensor nicht verfügbar. |
 | Keine Messwerte verfügbar | Energie und Leistung | Ein oder aus | Mindestens eine Quelle ist konfiguriert. Für diese Messgröße liegt derzeit kein verwendbarer Messwert vor. Die Details zeigen ausstehende Bestätigungen. Bei ausgeschaltetem Schalter kann der bisherige Energieverbrauch sichtbar bleiben. Eine Summengruppe zeigt dann 0 W an. |
@@ -188,7 +208,7 @@ Unter **Diagnose** auf der Geräteseite zeigen **Status der Energiequellen** und
 | Kein Basis-Leistungswert verfügbar | Leistung einer Differenzgruppe | Ein oder aus | Keine Leistungsquelle des Basisgeräts liefert einen gültigen Messwert. Die Gruppenleistung ist auch bei ausgeschaltetem Schalter nicht verfügbar. |
 | Messsensor inaktiv | Energie und Leistung | Ein oder aus | Für diese Messgröße sind Quellen konfiguriert. Der Gruppensensor ist inaktiv, etwa wenn seine Entität in Home Assistant deaktiviert ist. |
 
-Die Details zeigen die Anzahl verfügbarer und konfigurierter Quellen sowie die Entitäts-IDs der Quellen mit fehlenden Messwerten oder ausstehenden Meldungen. Der Diagnosedownload enthält dieselben Statusangaben und verwendet für die Quellen neutrale Bezeichnungen.
+Die Details zeigen die Anzahl verfügbarer und aktuell berücksichtigter Quellen sowie die Entitäts-IDs der Quellen mit fehlenden Messwerten, ausstehenden Meldungen oder außerhalb ihres Zeitfensters. Der Diagnosedownload enthält dieselben Statusangaben und verwendet für die Quellen neutrale Bezeichnungen.
 
 Wenn alle Energieentitäten nach einem Ausfall wieder gültige Werte anzeigen und nach einer Minute noch Meldungen fehlen, erscheint die Gruppe unter **Einstellungen → Reparaturen**. Nach einem Neustart beginnt diese Wartezeit frühestens, wenn Home Assistant vollständig gestartet ist.
 

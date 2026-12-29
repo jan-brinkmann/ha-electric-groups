@@ -25,10 +25,12 @@ from homeassistant.const import CONF_NAME, UnitOfPower
 from homeassistant.core import callback, split_entity_id
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    DateSelector,
     DeviceSelector,
     EntitySelector,
     NumberSelector,
@@ -37,15 +39,18 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     TextSelector,
     TextSelectorConfig,
+    TimeSelector,
 )
 from homeassistant.helpers.typing import UNDEFINED
 
 from .const import (
     CONF_BASE_DEVICE,
     CONF_CONFIGURE_DEVICE_DETECTION,
+    CONF_CONFIGURE_MEMBERSHIP,
     CONF_DEVICES,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
+    CONF_MEMBER_WINDOWS,
     CONF_NAME_PREFIXES,
     CONF_ON_OFF_ENTITIES,
     CONF_POWER_THRESHOLDS,
@@ -66,6 +71,7 @@ from .history_rebuild import (
     async_save_rebuild_configs,
     rebuild_store,
 )
+from .membership import MembershipDates, MembershipWindow
 from .name_prefixes import async_load_default_name_prefixes, parse_name_prefixes
 from .sources import (
     CONTROL_DOMAINS,
@@ -93,6 +99,14 @@ class _OnOffSelection(TypedDict):
 
     device_id: str
     entities: list[str]
+
+
+class _MinuteTimeSelector(TimeSelector):
+    """Use the native time picker with minute precision."""
+
+    def serialize(self) -> dict[str, dict[str, Any]]:
+        """Pass the frontend option that Core 2026.11 omits from its schema."""
+        return {"selector": {"time": {"no_second": True}}}
 
 
 class ElectricGroupsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -158,8 +172,10 @@ class GroupFlow(ConfigSubentryFlow):
     """Configure members, meter sources, switching, and on/off detection."""
 
     group_type: ClassVar[str]
-    _detection_draft: dict[str, Any]
-    _detection_rebuild_from: Mapping[str, Any] | None
+    _draft: dict[str, Any]
+    _draft_previous: Mapping[str, Any] | None
+    _rebuild: bool
+    _configure_membership: bool
     _rebuild_data: dict[str, Any]
     _rebuild_previous_data: Mapping[str, Any]
 
@@ -180,36 +196,57 @@ class GroupFlow(ConfigSubentryFlow):
     async def async_step_device_detection(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Validate per-device detection before saving or confirming a rebuild."""
-        data = self._detection_draft.copy()
+        """Validate per-device detection before continuing the group setup."""
+        return await self._async_followup(_STEP_DEVICE_DETECTION, user_input)
+
+    async def async_step_membership(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Edit optional membership dates before saving or confirming a rebuild."""
+        return await self._async_followup("membership", user_input)
+
+    async def _async_followup(
+        self, step: str, user_input: dict[str, Any] | None
+    ) -> SubentryFlowResult:
+        """Recheck the draft and member roster for each optional step."""
+        data = self._draft.copy()
         subentry = (
             self._get_reconfigure_subentry()
             if self.source == SOURCE_RECONFIGURE
             else None
         )
-        rebuild = self._detection_rebuild_from is not None
-        if rebuild and (
-            subentry is None or subentry.data is not self._detection_rebuild_from
-        ):
+        if subentry is not None and subentry.data is not self._draft_previous:
             return self.async_abort(reason="rebuild_group_changed")
-        errors = self._async_validate_selections(data, subentry, rebuild=rebuild)
+        errors = self._async_validate_selections(data, subentry, rebuild=self._rebuild)
         is_difference = self.group_type == GROUP_DIFFERENCE
         members = member_device_ids(self.hass, data, is_difference=is_difference)
         if not members and not errors:
-            errors[CONF_CONFIGURE_DEVICE_DETECTION] = "no_detection_members"
+            errors["base"] = "no_detection_members"
         if errors:
             return self.async_show_form(
                 step_id="user" if subentry is None else SOURCE_RECONFIGURE,
                 data_schema=self._async_schema(
                     data
                     | {
-                        CONF_CONFIGURE_DEVICE_DETECTION: True,
-                        CONF_REBUILD_HISTORY: rebuild,
+                        CONF_CONFIGURE_DEVICE_DETECTION: step == _STEP_DEVICE_DETECTION,
+                        CONF_CONFIGURE_MEMBERSHIP: self._configure_membership,
+                        CONF_REBUILD_HISTORY: self._rebuild,
                     },
                     subentry is None,
                 ),
                 errors=errors,
             )
+
+        if step == "membership":
+            if user_input is not None:
+                data[CONF_MEMBER_WINDOWS] = self._member_windows(
+                    members, user_input.get(CONF_MEMBER_WINDOWS, []), errors
+                )
+                if not errors:
+                    return await self._async_save_group(
+                        data, subentry, rebuild=self._rebuild
+                    )
+            return self._async_membership_form(members, errors, user_input)
 
         power_entities = member_power_entities(
             self.hass, data, is_difference=is_difference
@@ -230,7 +267,12 @@ class GroupFlow(ConfigSubentryFlow):
             if not self._async_has_usable_members(data):
                 errors.setdefault("base", "select_members")
             if not errors:
-                return await self._async_save_group(data, subentry, rebuild=rebuild)
+                if self._configure_membership:
+                    self._draft = data
+                    return self._async_membership_form(members, {}, None)
+                return await self._async_save_group(
+                    data, subentry, rebuild=self._rebuild
+                )
         return self._async_detection_form(
             members, power_entities, on_off_entities, errors, user_input=user_input
         )
@@ -298,11 +340,23 @@ class GroupFlow(ConfigSubentryFlow):
             data[CONF_POWER_THRESHOLDS] = {}
             data[CONF_ON_OFF_ENTITIES] = {}
             configure_detection = user_input.get(CONF_CONFIGURE_DEVICE_DETECTION, False)
+            self._configure_membership = user_input.get(
+                CONF_CONFIGURE_MEMBERSHIP, False
+            )
             if not errors:
                 is_difference = self.group_type == GROUP_DIFFERENCE
                 members = member_device_ids(
                     self.hass, data, is_difference=is_difference
                 )
+                self._draft = data
+                self._draft_previous = previous
+                self._rebuild = rebuild
+                saved_windows = previous.get(CONF_MEMBER_WINDOWS, {})
+                data[CONF_MEMBER_WINDOWS] = {
+                    device_id: dates
+                    for device_id, dates in saved_windows.items()
+                    if device_id in members
+                }
                 saved_on_off = previous.get(CONF_ON_OFF_ENTITIES, {})
                 data[CONF_ON_OFF_ENTITIES] = {
                     device_id: entities
@@ -323,8 +377,6 @@ class GroupFlow(ConfigSubentryFlow):
                         if device_id not in data[CONF_ON_OFF_ENTITIES]
                     }
                     if configure_detection and members:
-                        self._detection_draft = data
-                        self._detection_rebuild_from = previous if rebuild else None
                         return self._async_detection_form(
                             members,
                             power_entities,
@@ -333,9 +385,13 @@ class GroupFlow(ConfigSubentryFlow):
                         )
                     if configure_detection:
                         errors[CONF_CONFIGURE_DEVICE_DETECTION] = "no_detection_members"
+                if self._configure_membership and not members:
+                    errors[CONF_CONFIGURE_MEMBERSHIP] = "no_detection_members"
             if not self._async_has_usable_members(data):
                 errors.setdefault("base", "select_members")
             if not errors:
+                if self._configure_membership:
+                    return self._async_membership_form(members, {}, None)
                 return await self._async_save_group(data, subentry, rebuild=rebuild)
 
         return self.async_show_form(
@@ -348,7 +404,7 @@ class GroupFlow(ConfigSubentryFlow):
 
     @callback
     def _async_schema(self, existing: Mapping[str, Any], creating: bool) -> prob.Schema:
-        """Render the member, switch, history, and detection options."""
+        """Render member, switch, history, membership, and detection options."""
         registry = er.async_get(self.hass)
         suggested = dict(existing)
         for key in ENTITY_FIELDS:
@@ -391,6 +447,9 @@ class GroupFlow(ConfigSubentryFlow):
             ] = BooleanSelector()
         history_field = CONF_IMPORT_HISTORY if creating else CONF_REBUILD_HISTORY
         schema[prob.Optional(history_field, default=False)] = BooleanSelector()
+        schema[prob.Optional(CONF_CONFIGURE_MEMBERSHIP, default=False)] = (
+            BooleanSelector()
+        )
         schema[prob.Optional(CONF_CONFIGURE_DEVICE_DETECTION, default=False)] = (
             BooleanSelector()
         )
@@ -436,6 +495,93 @@ class GroupFlow(ConfigSubentryFlow):
         return options
 
     @callback
+    def _async_membership_form(
+        self,
+        members: set[str],
+        errors: dict[str, str],
+        user_input: dict[str, Any] | None,
+    ) -> SubentryFlowResult:
+        """Offer optional local dates and times for selected non-base devices."""
+        selector = ObjectSelector(
+            {
+                "multiple": True,
+                "translation_key": CONF_MEMBER_WINDOWS,
+                "label_field": "device_id",
+                "fields": {
+                    "device_id": {
+                        "required": True,
+                        "selector": SelectSelector(
+                            {
+                                "mode": "dropdown",
+                                "sort": True,
+                                "options": self._async_member_options(members),
+                            }
+                        ),
+                    },
+                    "start_date": {"selector": DateSelector()},
+                    "start_time": {"selector": _MinuteTimeSelector()},
+                    "end_date": {"selector": DateSelector()},
+                    "end_time": {"selector": _MinuteTimeSelector()},
+                },
+            }
+        )
+        if user_input is None:
+            user_input = {
+                CONF_MEMBER_WINDOWS: [
+                    {"device_id": device_id, **dates}
+                    for device_id, dates in self._draft[CONF_MEMBER_WINDOWS].items()
+                ]
+            }
+        return self.async_show_form(
+            step_id="membership",
+            data_schema=self.add_suggested_values_to_schema(
+                prob.Schema({prob.Optional(CONF_MEMBER_WINDOWS): selector}), user_input
+            ),
+            errors=errors,
+            last_step=not self._rebuild,
+        )
+
+    @staticmethod
+    def _member_windows(
+        members: set[str], choices: list[dict[str, str]], errors: dict[str, str]
+    ) -> dict[str, MembershipDates]:
+        """Validate unique devices and minute-precision boundaries."""
+        windows: dict[str, MembershipDates] = {}
+        seen: set[str] = set()
+        for choice in choices:
+            device_id = choice["device_id"]
+            if device_id not in members:
+                errors[CONF_MEMBER_WINDOWS] = "select_membership_member"
+                break
+            if device_id in seen:
+                errors[CONF_MEMBER_WINDOWS] = "duplicate_member_window"
+                break
+            seen.add(device_id)
+            dates = MembershipDates()
+            for side in ("start", "end"):
+                day = choice.get(f"{side}_date")
+                clock = choice.get(f"{side}_time")
+                if clock and not day:
+                    errors[CONF_MEMBER_WINDOWS] = "member_time_requires_date"
+                    return {}
+                if day:
+                    dates[f"{side}_date"] = cv.date(day).isoformat()
+                if clock:
+                    value = cv.time(clock).replace(second=0, microsecond=0)
+                    dates[f"{side}_time"] = value.isoformat()
+            try:
+                window = MembershipWindow.from_dates(dates)
+            except ValueError, OverflowError:
+                errors[CONF_MEMBER_WINDOWS] = "invalid_member_time"
+                break
+            if window.start >= window.end:
+                errors[CONF_MEMBER_WINDOWS] = "reversed_member_window"
+                break
+            if dates:
+                windows[device_id] = dates
+        return windows
+
+    @callback
     def _async_detection_form(
         self,
         members: set[str],
@@ -448,7 +594,7 @@ class GroupFlow(ConfigSubentryFlow):
         """Offer threshold sensors and on/off assignments for current members."""
         registry = er.async_get(self.hass)
         if user_input is None:
-            draft = self._detection_draft
+            draft = self._draft
             user_input = {
                 CONF_POWER_THRESHOLDS: list(draft[CONF_POWER_THRESHOLDS].values()),
                 CONF_ON_OFF_ENTITIES: [
@@ -516,7 +662,7 @@ class GroupFlow(ConfigSubentryFlow):
                 prob.Schema(schema), suggestions
             ),
             errors=errors,
-            last_step=self._detection_rebuild_from is None,
+            last_step=not self._rebuild and not self._configure_membership,
         )
 
     @staticmethod
@@ -599,6 +745,8 @@ class GroupFlow(ConfigSubentryFlow):
         self, data: dict[str, Any], subentry: ConfigSubentry | None, *, rebuild: bool
     ) -> SubentryFlowResult:
         """Save the validated settings or ask for confirmation of a rebuild."""
+        if not data[CONF_MEMBER_WINDOWS]:
+            data.pop(CONF_MEMBER_WINDOWS)
         if subentry is None:
             data[CONF_REQUIRE_ALL_SOURCES_DEFAULT] = True
             return self.async_create_entry(title=data[CONF_NAME], data=data)
@@ -652,6 +800,7 @@ class GroupFlow(ConfigSubentryFlow):
                     not rebuild
                     and (rebuild_id := latest.get(CONF_HISTORY_REBUILD_ID)) is not None
                     and data[CONF_SOURCES] == latest.get(CONF_SOURCES)
+                    and data.get(CONF_MEMBER_WINDOWS) == latest.get(CONF_MEMBER_WINDOWS)
                 ):
                     data[CONF_HISTORY_REBUILD_ID] = rebuild_id
                 if revision:
@@ -673,12 +822,19 @@ class GroupFlow(ConfigSubentryFlow):
                 or subentry.data is not previous
             ):
                 return self.async_abort(reason="rebuild_group_changed")
+            reason = UNDEFINED
+            if rebuild:
+                reason = "history_rebuild_scheduled"
+            elif data[CONF_SOURCES][SensorDeviceClass.ENERGY] and data.get(
+                CONF_MEMBER_WINDOWS, {}
+            ) != previous.get(CONF_MEMBER_WINDOWS, {}):
+                reason = "membership_updated"
             return self.async_update_and_abort(
                 entry,
                 subentry,
                 title=data[CONF_NAME],
                 data=data,
-                reason="history_rebuild_scheduled" if rebuild else UNDEFINED,
+                reason=reason,
             )
 
     @callback
@@ -809,7 +965,7 @@ class GroupFlow(ConfigSubentryFlow):
                     eligible.add(entity.entity_id)
         eligible.update(
             entity_id or ref
-            for refs in self._detection_draft[CONF_ON_OFF_ENTITIES].values()
+            for refs in self._draft[CONF_ON_OFF_ENTITIES].values()
             for ref in refs
             if (entity_id := er.async_resolve_entity_id(registry, ref)) is None
             or split_entity_id(entity_id)[0] in ON_OFF_DOMAINS

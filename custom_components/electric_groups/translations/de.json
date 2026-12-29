@@ -39,11 +39,13 @@
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
             "require_all_on": "Alle Schaltentitäten müssen an sein",
+            "configure_membership": "Zeitfenster konfigurieren",
             "configure_device_detection": "Einschalterkennung konfigurieren",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
             "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
+            "configure_membership": "Lege das Zeitfenster für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte fest.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
             "import_history": "Berechnet die Historie der Gruppenenergie und Abweichung aus den aufgezeichneten Energiestatistiken der gewählten Quellen."
           }
@@ -58,11 +60,21 @@
             "power_entities": "Leistungssensoren",
             "require_all_on": "Alle Schaltentitäten müssen an sein",
             "rebuild_history": "Energiehistorie neu aufbauen",
+            "configure_membership": "Zeitfenster konfigurieren",
             "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
             "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
+            "rebuild_history": "Aktiviere diese Option, um geänderte Zeitfenster rückwirkend auf die Energiehistorie der Gruppe anzuwenden.",
+            "configure_membership": "Füge Zeitfenster hinzu, ändere oder entferne sie. Sie gelten für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle."
+          }
+        },
+        "membership": {
+          "title": "Zeitfenster für die Mitgliedschaft",
+          "description": "Füge für jedes befristete Mitglied einen Eintrag hinzu. Wähle ein Start- und/oder Enddatum. Ohne Uhrzeit zählt der ganze Tag. Mit Uhrzeit beginnt oder endet die Mitgliedschaft genau zu dieser Minute in der Zeitzone von Home Assistant. Entferne den Eintrag, um die Begrenzung aufzuheben.",
+          "data": {
+            "member_windows": "Zeitfenster für die Mitgliedschaft"
           }
         },
         "device_detection": {
@@ -89,6 +101,11 @@
         "empty_name": "Gib einen Namen für die Gruppe ein.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
         "threshold_requires_member_power": "Wähle eine Leistungsentität aus der Gruppenauswahl.",
+        "select_membership_member": "Wähle ein Gerät aus den Gruppenmitgliedern.",
+        "duplicate_member_window": "Lege höchstens ein Zeitfenster je Gerät fest.",
+        "member_time_requires_date": "Wähle zu jeder Uhrzeit ein Datum.",
+        "invalid_member_time": "Wähle eine gültige Uhrzeit in der Zeitzone von Home Assistant.",
+        "reversed_member_window": "Das Ende muss nach dem Beginn liegen.",
         "no_detection_members": "Füge zuerst ein Gerät zur Gruppe hinzu oder wähle einen Sensor eines Gruppenmitglieds.",
         "duplicate_power_threshold": "Lege höchstens eine Leistungsschwelle je Gerät fest.",
         "invalid_power_threshold": "Gib eine endliche Schwelle in Watt ein.",
@@ -101,6 +118,7 @@
         "history_requires_recorded_sensor": "Aktiviere den Energiesensor der Gruppe und stelle sicher, dass Recorder ihn aufzeichnet."
       },
       "abort": {
+        "membership_updated": "Zeitfenster gespeichert. Die bisherige Energiehistorie bleibt erhalten. Um sie rückwirkend anzupassen, bearbeite die Gruppe erneut, aktiviere **Energiehistorie neu aufbauen** und bestätige den Neuaufbau.",
         "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant.",
         "rebuild_group_changed": "Die Gruppe wurde zwischenzeitlich geändert. Öffne die Gruppeneinstellungen erneut."
       }
@@ -120,11 +138,13 @@
             "devices": "Abzuziehende Geräte",
             "energy_entities": "Abzuziehende Energiesensoren",
             "power_entities": "Abzuziehende Leistungssensoren",
+            "configure_membership": "Zeitfenster konfigurieren",
             "configure_device_detection": "Einschalterkennung konfigurieren",
             "base_device": "Basisgerät",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
+            "configure_membership": "Lege das Zeitfenster für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte fest.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
             "import_history": "Berechnet die Historie der Gruppenenergie und Abweichung aus den aufgezeichneten Energiestatistiken der gewählten Quellen."
           }
@@ -139,10 +159,20 @@
             "power_entities": "Abzuziehende Leistungssensoren",
             "base_device": "Basisgerät",
             "rebuild_history": "Energiehistorie neu aufbauen",
+            "configure_membership": "Zeitfenster konfigurieren",
             "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
+            "rebuild_history": "Aktiviere diese Option, um geänderte Zeitfenster rückwirkend auf die Energiehistorie der Gruppe anzuwenden.",
+            "configure_membership": "Füge Zeitfenster hinzu, ändere oder entferne sie. Sie gelten für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle."
+          }
+        },
+        "membership": {
+          "title": "Zeitfenster für die Mitgliedschaft",
+          "description": "Füge für jedes befristete Mitglied einen Eintrag hinzu. Wähle ein Start- und/oder Enddatum. Ohne Uhrzeit zählt der ganze Tag. Mit Uhrzeit beginnt oder endet die Mitgliedschaft genau zu dieser Minute in der Zeitzone von Home Assistant. Entferne den Eintrag, um die Begrenzung aufzuheben.",
+          "data": {
+            "member_windows": "Zeitfenster für die Mitgliedschaft"
           }
         },
         "device_detection": {
@@ -169,6 +199,11 @@
         "empty_name": "Gib einen Namen für die Gruppe ein.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
         "threshold_requires_member_power": "Wähle eine Leistungsentität aus der Gruppenauswahl.",
+        "select_membership_member": "Wähle ein Gerät aus den Gruppenmitgliedern.",
+        "duplicate_member_window": "Lege höchstens ein Zeitfenster je Gerät fest.",
+        "member_time_requires_date": "Wähle zu jeder Uhrzeit ein Datum.",
+        "invalid_member_time": "Wähle eine gültige Uhrzeit in der Zeitzone von Home Assistant.",
+        "reversed_member_window": "Das Ende muss nach dem Beginn liegen.",
         "no_detection_members": "Füge zuerst ein Gerät zur Gruppe hinzu oder wähle einen Sensor eines Gruppenmitglieds.",
         "duplicate_power_threshold": "Lege höchstens eine Leistungsschwelle je Gerät fest.",
         "invalid_power_threshold": "Gib eine endliche Schwelle in Watt ein.",
@@ -183,6 +218,7 @@
         "overlapping_base": "Ein Basissensor darf nicht gleichzeitig als Mitglied abgezogen werden."
       },
       "abort": {
+        "membership_updated": "Zeitfenster gespeichert. Die bisherige Energiehistorie bleibt erhalten. Um sie rückwirkend anzupassen, bearbeite die Gruppe erneut, aktiviere **Energiehistorie neu aufbauen** und bestätige den Neuaufbau.",
         "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant.",
         "rebuild_group_changed": "Die Gruppe wurde zwischenzeitlich geändert. Öffne die Gruppeneinstellungen erneut."
       }
@@ -193,6 +229,15 @@
       "fields": {
         "device_id": { "name": "Gruppenmitglied" },
         "entities": { "name": "Ein/Aus-Entitäten" }
+      }
+    },
+    "member_windows": {
+      "fields": {
+        "device_id": { "name": "Gruppenmitglied" },
+        "start_date": { "name": "Startdatum" },
+        "start_time": { "name": "Startzeit" },
+        "end_date": { "name": "Enddatum" },
+        "end_time": { "name": "Endzeit" }
       }
     },
     "power_thresholds": {
@@ -247,16 +292,18 @@
           "partial": "Messwert aus einem Teil der Quellen",
           "missing_sources": "Erforderliche Quellen fehlen",
           "no_readings": "Keine Messwerte verfügbar",
+          "outside_window": "Alle Quellen außerhalb ihres Zeitfensters",
           "no_sources": "Keine Quellen konfiguriert",
           "waiting_for_reports": "Wartet auf neue Zählerstände",
           "importing_history": "Energiehistorie wird übernommen",
           "inactive": "Messsensor inaktiv"
         },
         "state_attributes": {
-          "total_sources": { "name": "Konfigurierte Quellen" },
+          "total_sources": { "name": "Aktuell berücksichtigte Quellen" },
           "available_sources": { "name": "Verfügbare Quellen" },
           "missing_sources": { "name": "Quellen ohne gültigen Messwert" },
           "pending_reports": { "name": "Ausstehende Zählerstandsmeldungen" },
+          "outside_window": { "name": "Quellen außerhalb des Zeitfensters" },
           "unresolved_sources": { "name": "Quellen ohne zugehörige Entität" }
         }
       },
@@ -267,14 +314,16 @@
           "partial": "Messwert aus einem Teil der Quellen",
           "missing_sources": "Erforderliche Quellen fehlen",
           "no_readings": "Keine Messwerte verfügbar",
+          "outside_window": "Alle Quellen außerhalb ihres Zeitfensters",
           "no_sources": "Keine Quellen konfiguriert",
           "missing_base": "Kein Basis-Leistungswert verfügbar",
           "inactive": "Messsensor inaktiv"
         },
         "state_attributes": {
-          "total_sources": { "name": "Konfigurierte Quellen" },
+          "total_sources": { "name": "Aktuell berücksichtigte Quellen" },
           "available_sources": { "name": "Verfügbare Quellen" },
           "missing_sources": { "name": "Quellen ohne gültigen Messwert" },
+          "outside_window": { "name": "Quellen außerhalb des Zeitfensters" },
           "unresolved_sources": { "name": "Quellen ohne zugehörige Entität" }
         }
       }

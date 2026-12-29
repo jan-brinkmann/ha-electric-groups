@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from math import fsum, isclose, isfinite
 from typing import NotRequired, TypedDict
 
+from .membership import MembershipWindow
 from .sources import Reading, SourceWeights
 
 # Match Recorder's reset threshold for total-increasing meters.
@@ -31,6 +32,14 @@ class MeterCheckpoint(TypedDict):
     last_reset: float | None
     weight: int
     history_rebuild_id: NotRequired[str]
+    window_start: NotRequired[float]
+    window_end: NotRequired[float]
+    opening_value: NotRequired[float]
+
+
+def signed_reading(meter: MeterCheckpoint) -> float:
+    """Return the signed reading since the configured start, or the full reading."""
+    return meter["weight"] * (meter["value"] - meter.get("opening_value", 0.0))
 
 
 def _meter_checkpoint(reading: Reading, weight: int) -> MeterCheckpoint:
@@ -85,6 +94,7 @@ class EnergyState(TypedDict):
 
     total: float
     meters: dict[str, MeterCheckpoint]
+    expired_readings: NotRequired[dict[str, MeterCheckpoint]]
     history_imported: bool
     history_rebuild_id: NotRequired[str | None]
     published_total: NotRequired[float | None]
@@ -102,6 +112,7 @@ class EnergyAccumulator:
 
     total: float = 0.0
     meters: dict[str, MeterCheckpoint] = field(default_factory=dict)
+    expired_readings: dict[str, MeterCheckpoint] = field(default_factory=dict)
     history_imported: bool = False
     history_rebuild_id: str | None = None
     published_total: float | None = None
@@ -128,6 +139,11 @@ class EnergyAccumulator:
             for ref, reading in state["meters"].items()
             if weights.get(ref) == reading["weight"]
         }
+        self.expired_readings = {
+            ref: meter
+            for ref, meter in state.get("expired_readings", {}).items()
+            if weights.get(ref) == meter["weight"]
+        }
         stored_resets = state.get("pending_reset_readings", {})
         self.pending_reset_readings = {
             ref: reading
@@ -153,6 +169,7 @@ class EnergyAccumulator:
         return EnergyState(
             total=self.total,
             meters=self.meters.copy(),
+            expired_readings=self.expired_readings.copy(),
             history_imported=self.history_imported,
             history_rebuild_id=self.history_rebuild_id,
             published_total=self.published_total,
@@ -164,6 +181,37 @@ class EnergyAccumulator:
             outage=self.outage,
             pending_gaps=self.pending_gaps.copy(),
         )
+
+    def retain_sources(
+        self, weights: SourceWeights, windows: Mapping[str, MembershipWindow]
+    ) -> bool:
+        """Freeze final comparisons and drop inactive meters and recovery waits."""
+        stale = {
+            ref
+            for ref, meter in self.expired_readings.items()
+            if ref in weights
+            or ref not in windows
+            or meter.get("window_end") != windows[ref].end
+            or meter.get("window_start", float("-inf")) != windows[ref].start
+        }
+        for ref in stale:
+            del self.expired_readings[ref]
+        retired = (self.meters.keys() | self.pending_reports) - weights.keys()
+        if not retired:
+            return bool(stale)
+        for ref in retired:
+            if (
+                (meter := self.meters.pop(ref, None)) is not None
+                and ref in windows
+                and meter.get("window_end") == windows[ref].end
+            ):
+                self.expired_readings[ref] = meter
+            self.pending_reset_readings.pop(ref, None)
+        self.pending_outage_reports.difference_update(retired)
+        if not self.pending_outage_reports:
+            # Leaving the group is not an outage recovery for the other meters.
+            self.all_sources_available = True
+        return True
 
     def update_availability(
         self,
@@ -250,22 +298,45 @@ class EnergyAccumulator:
                 resets[ref] = candidate
         return resets
 
-    def update(self, ref: str, reading: Reading, weight: int, increasing: bool) -> bool:
-        """Count signed changes from trusted readings while ignoring small dips."""
+    def update(
+        self,
+        ref: str,
+        reading: Reading,
+        weight: int,
+        increasing: bool,
+        window: MembershipWindow | None = None,
+    ) -> bool:
+        """Count signed changes and keep the opening reading for a bounded start."""
         new = _meter_checkpoint(reading, weight)
         previous = self.meters.get(ref)
+        if window is not None and isfinite(window.end):
+            new["window_end"] = window.end
+        if window is not None and isfinite(window.start):
+            new["window_start"] = window.start
+            new["opening_value"] = reading.value
+            if previous is not None and previous.get("window_start") == window.start:
+                new["opening_value"] = previous["opening_value"]
+            else:
+                # A changed start must not bridge readings from the old window.
+                previous = None
         if new == previous:
             return False
         if (
             previous is not None
             and previous.get("history_rebuild_id") == reading.history_rebuild_id
         ):
-            if _has_reset_marker(previous, reading):
+            reset = _has_reset_marker(previous, reading)
+            rollback = _is_counter_rollback(previous, reading, increasing)
+            if (
+                rollback
+                and not reset
+                and reading.value >= previous["value"] * _METER_RESET_RATIO
+            ):
+                return False
+            if reset or rollback:
                 change = reading.value
-            elif _is_counter_rollback(previous, reading, increasing):
-                if reading.value >= previous["value"] * _METER_RESET_RATIO:
-                    return False
-                change = reading.value
+                if "opening_value" in new:
+                    new["opening_value"] = 0.0
             else:
                 change = reading.value - previous["value"]
             self.total = fsum((self.total, weight * change))

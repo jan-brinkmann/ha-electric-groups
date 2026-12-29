@@ -64,6 +64,11 @@ const messages = {
     energyError: "Energy usage could not be loaded.",
     energyIncomplete: "Insufficient statistics",
     energyUnavailable: "No statistics available",
+    membershipFrom: "From {date}",
+    membershipUntil: "Through {date}",
+    membershipEnd: "Until {date}",
+    outsideMembership: "Outside membership",
+    membershipEnergy: "Energy during membership",
     onlyPositiveEnergy: "Show only members with energy usage",
     noMatchingMembers: "No group members match the selected filters.",
     limitEnergyDecimals: "Limit kWh to three decimal places",
@@ -79,7 +84,7 @@ const messages = {
     sortAgain: "Sort again",
     ignoreNamePrefixes: "Ignore name prefixes",
     energyNote: "Group energy is calculated from changes in the meter readings.",
-    deviationNote: "Deviation subtracts the latest confirmed meter readings, combined according to their roles, from the group's current energy reading. It uses unrounded readings.",
+    deviationNote: "Deviation compares group energy with unrounded, confirmed meter readings. For a member with a start date, only the change since that start counts. The comparison uses the final reading at the end of membership.",
     measurements: {
       energy: "Energy", power: "Power", deviation: "Deviation (current)",
       active_devices: "Active devices",
@@ -139,6 +144,11 @@ const messages = {
     energyError: "Der Energieverbrauch konnte nicht geladen werden.",
     energyIncomplete: "Zu wenige Statistikwerte",
     energyUnavailable: "Keine Statistikdaten verfügbar",
+    membershipFrom: "Ab {date}",
+    membershipUntil: "Bis einschließlich {date}",
+    membershipEnd: "Bis {date}",
+    outsideMembership: "Außerhalb der Mitgliedschaft",
+    membershipEnergy: "Verbrauch während der Mitgliedschaft",
     onlyPositiveEnergy: "Nur Mitglieder mit Verbrauch",
     noMatchingMembers: "Keine Gruppenmitglieder passen zu den gewählten Filtern.",
     limitEnergyDecimals: "kWh auf drei Nachkommastellen begrenzen",
@@ -154,7 +164,7 @@ const messages = {
     sortAgain: "Erneut sortieren",
     ignoreNamePrefixes: "Namenspräfixe ignorieren",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
-    deviationNote: "Die Abweichung zieht die nach Rolle verrechneten zuletzt bestätigten Zählerstände vom aktuellen Energiewert der Gruppe ab. Die Berechnung verwendet ungerundete Werte.",
+    deviationNote: "Die Abweichung vergleicht die Gruppenenergie mit den ungerundeten, bestätigten Zählerständen. Bei einem Startdatum zählt nur die Änderung seit diesem Zeitpunkt. Nach dem Ende der Mitgliedschaft zählt der letzte Stand im Zeitfenster.",
     measurements: {
       energy: "Energie", power: "Leistung", deviation: "Abweichung (aktuell)",
       active_devices: "Eingeschaltete Geräte",
@@ -919,15 +929,23 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
   }
 
-  /** Sync the energy filter and snapshot with the period and displayed meters. */
+  /** Request recorded consumption for restricted meters even in the live view. */
   #syncPeriodEnergy(request, resort = false) {
     const { group_entities: groupEntities, sensors } = request.displayedGroup;
-    const energyIds = sensors.filter(({ measurement }) => measurement === "energy")
-      .map(({ entity_id: id }) => id);
-    if (groupEntities?.energy) energyIds.push(groupEntities.energy);
-    this.#periodControls.hidden = !energyIds.length;
     const previous = request.energy;
-    const period = this.#energyPeriod;
+    const live = this.#energyPeriod === "all";
+    const energySensors = sensors.filter(({ measurement }) => measurement === "energy");
+    const energyIds = energySensors.filter(({ membership }) => !live || membership)
+      .map(({ entity_id: id }) => id);
+    if (!live && groupEntities?.energy) energyIds.push(groupEntities.energy);
+    this.#periodControls.hidden = !energySensors.length && !groupEntities?.energy;
+    request.recordedIds = new Set(energyIds);
+    request.inactivePower = new Set(sensors.filter(({ measurement, membership }) =>
+      measurement === "power" && membership?.active === false
+    ).map(({ entity_id: id }) => id));
+    const windows = JSON.stringify(energySensors.filter(({ membership }) => membership)
+      .map(({ entity_id: id, membership }) => [id, membership]));
+    const period = live ? "membership" : this.#energyPeriod;
     const query = { period };
     request.dateError = undefined;
     if (period === "custom") {
@@ -940,8 +958,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       query.start_date = startDate;
       query.end_date = endDate;
     }
-    this.#energyFilter.hidden = !energyIds.length || period === "all";
-    if (this.#energyFilter.hidden || request.dateError) {
+    this.#energyFilter.hidden = !energyIds.length || live;
+    if (!energyIds.length || request.dateError) {
       clearTimeout(this.#periodTimer);
       request.energy = undefined;
       this.#updatePeriodStatus(request);
@@ -949,7 +967,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     }
     const meters = [...new Set(energyIds)].sort();
     const oldQuery = previous?.query;
-    const cached = oldQuery?.period === period && oldQuery.start_date === query.start_date
+    const cached = previous?.windows === windows && oldQuery?.period === period
+      && oldQuery.start_date === query.start_date
       && oldQuery.end_date === query.end_date ? previous : undefined;
     if (cached?.meters.length === meters.length
         && meters.every((id, index) => id === cached.meters[index])) return;
@@ -958,7 +977,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       if (cached?.values.has(id)) values.set(id, cached.values.get(id));
     }
     request.energy = {
-      query, meters,
+      query, meters, windows,
       resort: resort || cached?.resort || request.memberOrder === undefined,
       values, dates: cached?.dates,
     };
@@ -1009,7 +1028,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       }
       if (datesChanged) {
         energy.dates = [start, end];
-        if (energy.query.period !== "custom") this.#showDates(energy.dates);
+        if (this.#energyPeriod !== "custom" && this.#energyPeriod !== "all") {
+          this.#showDates(energy.dates);
+        }
       }
       energy.resort = false;
     }
@@ -1265,6 +1286,24 @@ class ElectricGroupsMembersPanel extends HTMLElement {
         } else {
           label.append(link);
         }
+        const membership = sensors.find((sensor) => sensor.membership)?.membership;
+        if (membership) {
+          const dates = document.createElement("span");
+          dates.className = "sensor-issue";
+          const format = new Intl.DateTimeFormat(this.#hass.locale.language, {
+            dateStyle: "medium", timeZone: "UTC",
+          });
+          const { start_date: start, start_time: from, end_date: end, end_time: until } = membership;
+          const startLabel = start && [format.format(new Date(start)), from?.slice(0, 5)]
+            .filter(Boolean).join(" ");
+          const endLabel = end && [format.format(new Date(end)), until?.slice(0, 5)]
+            .filter(Boolean).join(" ");
+          dates.textContent = [
+            start && text.membershipFrom.replace("{date}", startLabel),
+            end && (until ? text.membershipEnd : text.membershipUntil).replace("{date}", endLabel),
+          ].filter(Boolean).join(" · ");
+          label.append(dates);
+        }
         body.insertRow().append(label);
         if (filterMembers) rows.push(member);
       }
@@ -1327,7 +1366,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
   /** Label device sensors by measurement and standalone sensors by entity name. */
   #appendSensor(row, sensor, text, showEntityNames) {
-    const { entity_id: entityId, registered, measurement, role, issue } = sensor;
+    const { entity_id: entityId, registered, measurement, role, issue, membership } = sensor;
     const state = this.#displayedStates[entityId];
     const measurementName = text.measurements[measurement];
     const label = showEntityNames ? this.#sensorName(sensor) : measurementName;
@@ -1344,10 +1383,13 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     );
     const calculation = row.insertCell();
     calculation.textContent = text.roles[role];
-    if (issue) {
+    if (issue || membership) {
       const issueLabel = document.createElement("span");
       issueLabel.className = "sensor-issue";
-      issueLabel.textContent = text.issues[issue];
+      issueLabel.textContent = issue ? text.issues[issue]
+        : measurement === "energy" ? text.membershipEnergy
+        : membership.active ? "" : text.outsideMembership;
+      issueLabel.hidden = !issueLabel.textContent;
       calculation.append(issueLabel);
     }
   }
@@ -1362,8 +1404,11 @@ class ElectricGroupsMembersPanel extends HTMLElement {
 
   /** Read the period total or live state, returning null when statistics cannot give a change. */
   #readingValue(entityId, measurement, conversion) {
-    if (measurement === "energy" && this.#energyPeriod !== "all") {
+    if (measurement === "energy" && this.#request?.recordedIds?.has(entityId)) {
       return this.#request?.energy?.values.get(entityId);
+    }
+    if (measurement === "power" && this.#request?.inactivePower?.has(entityId)) {
+      return undefined;
     }
     return convertedReading(this.#displayedStates?.[entityId], conversion);
   }
@@ -1373,7 +1418,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     if (states) this.#displayedStates = states;
     const energy = this.#request?.energy;
     for (const { cell, entityId, measurement, conversion, unavailable } of this.#readings) {
-      const recorded = measurement === "energy" && this.#energyPeriod !== "all";
+      const recorded = measurement === "energy" && this.#request?.recordedIds?.has(entityId);
       if (previousStates && (recorded || previousStates[entityId] === states[entityId])) continue;
       const value = this.#readingValue(entityId, measurement, conversion);
       if (value === null) {
@@ -1383,7 +1428,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       if (value === undefined) {
         cell.textContent = recorded
           ? (energy?.values.has(entityId) ? this.#request.text.energyUnavailable : "—")
-          : unavailable;
+          : this.#request.inactivePower?.has(entityId) ? "—" : unavailable;
         continue;
       }
 
