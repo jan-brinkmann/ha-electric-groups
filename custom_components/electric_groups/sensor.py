@@ -3,6 +3,7 @@
 import logging
 from asyncio import Task, gather, shield
 from collections.abc import Callable, Collection
+from datetime import datetime
 from functools import partial
 from math import fsum
 from typing import Any
@@ -59,6 +60,7 @@ from .const import (
     ATTR_HISTORY_REBUILD_ID,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
+    CONF_MEMBER_WINDOWS,
     CONF_SOURCES,
     DEVIATION,
     DOMAIN,
@@ -72,9 +74,11 @@ from .energy import (
     EnergyPoint,
     EnergyState,
     energy_deviation,
+    signed_reading,
 )
 from .history_rebuild import rebuild_store
 from .interpolation import fill_energy_gap, find_recorded_energy_gaps
+from .membership import MembershipWindow, async_track_membership, source_windows
 from .source_status import SourceStatus, SourceStatusState
 from .sources import Reading, SourceWeights, read_measurement
 from .statistics import (
@@ -166,7 +170,7 @@ class GroupEnergyDeviationSensor(SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Require a group value and confirmed readings from every energy source."""
+        """Require a group value and confirmed readings for the comparison."""
         return self.native_value is not None
 
 
@@ -258,7 +262,10 @@ class GroupSensor(SensorEntity):
         self._group_id = group.subentry_id
         self._storage = storage
         self._is_difference = group.subentry_type == GROUP_DIFFERENCE
+        self._data = group.data
         self._weights: SourceWeights = group.data[CONF_SOURCES][device_class]
+        self._active_weights = self._weights
+        self._windows: dict[str, MembershipWindow] = {}
         self._source_ids: dict[str, str] = {}
         self._unsub_sources: list[Callable[[], None]] = []
 
@@ -305,37 +312,78 @@ class GroupSensor(SensorEntity):
         self._unsub_sources.clear()
 
     @callback
-    def _async_subscribe(self) -> None:
-        """Resolve stable source references and listen on their current entity IDs."""
+    def _async_subscribe(self, boundary_time: datetime | None = None) -> None:
+        """Resolve source IDs and subscribe to active readings and date changes."""
         self._async_unsubscribe()
         registry = er.async_get(self.hass)
+        self._windows = source_windows(
+            registry, self._data, self._weights, is_difference=self._is_difference
+        )
+        inactive, unsubscribe = async_track_membership(
+            self.hass, self._windows, self._async_membership_changed, boundary_time
+        )
+        if unsubscribe is not None:
+            self._unsub_sources.append(unsubscribe)
+        self._active_weights = (
+            {
+                ref: weight
+                for ref, weight in self._weights.items()
+                if ref not in inactive
+            }
+            if inactive
+            else self._weights
+        )
         self._source_ids = {
             ref: entity_id
             for ref in self._weights
             if (entity_id := er.async_resolve_entity_id(registry, ref)) is not None
         }
-        entity_ids = list(self._source_ids.values())
-        if entity_ids:
-            self._unsub_sources.extend(
-                (
-                    async_track_state_change_event(
-                        self.hass, entity_ids, self._async_state_changed
-                    ),
-                    async_track_entity_registry_updated_event(
-                        self.hass, entity_ids, self._async_registry_changed
-                    ),
+        if self._source_ids:
+            self._unsub_sources.append(
+                async_track_entity_registry_updated_event(
+                    self.hass,
+                    list(self._source_ids.values()),
+                    self._async_registry_changed,
                 )
             )
+        active_ids = self._active_entity_ids
+        if active_ids:
+            self._unsub_sources.append(
+                async_track_state_change_event(
+                    self.hass, active_ids, self._async_state_changed
+                )
+            )
+
+    @property
+    def _active_entity_ids(self) -> list[str]:
+        """Return the resolved IDs of sources eligible for live readings."""
+        return [
+            entity_id
+            for ref, entity_id in self._source_ids.items()
+            if ref in self._active_weights
+        ]
+
+    @callback
+    def _async_membership_changed(self, boundary_time: datetime | None) -> None:
+        """Rebase entering meters and refresh power even without a new report."""
+        self._async_subscribe(boundary_time)
+        self._async_refresh()
+        self.async_write_ha_state()
 
     @callback
     def _async_registry_changed(
         self, event: Event[er.EventEntityRegistryUpdatedData]
     ) -> None:
-        """Rebind subscriptions when an input entity is renamed or removed."""
-        if "old_entity_id" in event.data or event.data["action"] == "remove":
-            self._async_subscribe()
-            self._async_refresh()
-            self.async_write_ha_state()
+        """Follow renames, removals and transfers between member devices."""
+        if (
+            "old_entity_id" in event.data
+            or event.data["action"] == "remove"
+            or (
+                self._data.get(CONF_MEMBER_WINDOWS)
+                and "device_id" in event.data.get("changes", {})
+            )
+        ):
+            self._async_membership_changed(None)
 
     @callback
     def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
@@ -363,7 +411,7 @@ class GroupSensor(SensorEntity):
         state: SourceStatusState | None = None,
     ) -> None:
         """Describe source coverage and count only usable readings in partial mode."""
-        missing = self._weights.keys() - available
+        missing = self._active_weights.keys() - available
         missing_ids = tuple(
             sorted(self._source_ids[ref] for ref in missing if ref in self._source_ids)
         )
@@ -376,6 +424,8 @@ class GroupSensor(SensorEntity):
         if state is None:
             if not self._weights:
                 state = SourceStatusState.NO_SOURCES
+            elif not self._active_weights:
+                state = SourceStatusState.OUTSIDE_WINDOW
             elif not available_sources:
                 state = SourceStatusState.NO_READINGS
             elif not missing and not pending:
@@ -389,11 +439,18 @@ class GroupSensor(SensorEntity):
             self._attr_device_class,
             SourceStatus(
                 state=state,
-                total_sources=len(self._weights),
+                total_sources=len(self._active_weights),
                 available_sources=available_sources,
                 missing_sources=missing_ids,
                 pending_reports=pending_ids,
                 unresolved_sources=len(missing) - len(missing_ids),
+                outside_window=tuple(
+                    sorted(
+                        self._source_ids[ref]
+                        for ref in self._weights.keys() - self._active_weights.keys()
+                        if ref in self._source_ids
+                    )
+                ),
             ),
         )
 
@@ -679,19 +736,20 @@ class GroupEnergySensor(GroupSensor):
         self._async_clear_repair()
 
     @callback
-    def _async_subscribe(self) -> None:
+    def _async_subscribe(self, boundary_time: datetime | None = None) -> None:
         """Watch changed states and repeated readings from the group's meters."""
-        super()._async_subscribe()
+        super()._async_subscribe(boundary_time)
         if self._is_difference:
             self._base_entity_ids = {
                 entity_id
                 for ref, entity_id in self._source_ids.items()
                 if self._weights[ref] > 0
             }
-        if self._source_ids:
+        active_ids = self._active_entity_ids
+        if active_ids:
             self._unsub_sources.append(
                 async_track_state_report_event(
-                    self.hass, self._source_ids.values(), self._async_state_reported
+                    self.hass, active_ids, self._async_state_reported
                 )
             )
 
@@ -812,6 +870,7 @@ class GroupEnergySensor(GroupSensor):
         return (
             data.get(CONF_HISTORY_REBUILD_ID) == rebuild_id
             and data[CONF_SOURCES][SensorDeviceClass.ENERGY] == self._weights
+            and data.get(CONF_MEMBER_WINDOWS) == self._data.get(CONF_MEMBER_WINDOWS)
         )
 
     async def _async_rebuild_history(
@@ -828,6 +887,8 @@ class GroupEnergySensor(GroupSensor):
             saved_data.get(CONF_HISTORY_REBUILD_ID) != rebuild_id
             or saved_data.get(CONF_SOURCES, {}).get(SensorDeviceClass.ENERGY)
             != self._weights
+            or saved_data.get(CONF_MEMBER_WINDOWS)
+            != self._data.get(CONF_MEMBER_WINDOWS)
         ):
             raise HomeAssistantError(
                 "The energy history rebuild configuration is not saved"
@@ -850,6 +911,7 @@ class GroupEnergySensor(GroupSensor):
         entity_id = self.entity_id
         deviation_entity_id = self._async_deviation_entity_id()
         source_ids = self._source_ids.copy()
+        windows = self._windows
         source_rebuild_ids = self._async_source_rebuild_ids()
 
         def rebuild_if_current(instance: Recorder) -> EnergyState | None:
@@ -862,6 +924,7 @@ class GroupEnergySensor(GroupSensor):
                 source_ids=source_ids,
                 weights=self._weights,
                 deviation_entity_id=deviation_entity_id,
+                windows=windows,
             )
 
         checkpoint = await async_recorder_job(recorder, rebuild_if_current)
@@ -914,6 +977,7 @@ class GroupEnergySensor(GroupSensor):
                 source_ids=self._source_ids.copy(),
                 weights=self._weights,
                 pending=pending,
+                windows=self._windows,
             ),
         )
         if history is not None:
@@ -958,7 +1022,7 @@ class GroupEnergySensor(GroupSensor):
         """
         readings: dict[str, tuple[Reading, bool]] = {}
         confirmed_ref = None
-        for ref in self._weights:
+        for ref in self._active_weights:
             state = self._async_source_state(ref)
             if (
                 state is None
@@ -987,8 +1051,9 @@ class GroupEnergySensor(GroupSensor):
         was_waiting = self._accumulator.all_sources_available is False or bool(
             self._accumulator.pending_reports
         )
-        changed = self._accumulator.update_availability(
-            self._weights,
+        changed = self._accumulator.retain_sources(self._active_weights, self._windows)
+        changed |= self._accumulator.update_availability(
+            self._active_weights,
             readings,
             require_all=require_all,
             confirmed_ref=confirmed_ref,
@@ -998,9 +1063,17 @@ class GroupEnergySensor(GroupSensor):
         for ref, (reading, increasing) in readings.items():
             if ref not in pending_reports:
                 changed |= self._accumulator.update(
-                    ref, reading, self._weights[ref], increasing
+                    ref,
+                    reading,
+                    self._active_weights[ref],
+                    increasing,
+                    self._windows.get(ref),
                 )
-        value = self._accumulator.total if self._accumulator.meters else None
+        value = (
+            self._accumulator.total
+            if self._accumulator.meters or (self._windows and not self._active_weights)
+            else None
+        )
         all_available = self._accumulator.all_sources_available is True
         can_publish = not require_all or (all_available and not pending_reports)
         if self._is_difference:
@@ -1034,15 +1107,22 @@ class GroupEnergySensor(GroupSensor):
         self._async_update_repair(self.hass)
 
     def _energy_deviation(self, available: Collection[str]) -> float | None:
-        """Return published energy minus the last trusted readings of all meters."""
-        if len(available) != len(self._weights) or self._accumulator.pending_reports:
+        """Compare matching membership periods, freezing the final in-window reading."""
+        if (
+            (not available and not self._accumulator.expired_readings)
+            or len(available) != len(self._active_weights)
+            or self._accumulator.pending_reports
+        ):
             return None
         return energy_deviation(
             self._attr_native_value,
-            (
-                self._weights[ref] * self._accumulator.meters[ref]["value"]
-                for ref in available
-            ),
+            [
+                *(signed_reading(self._accumulator.meters[ref]) for ref in available),
+                *(
+                    signed_reading(meter)
+                    for meter in self._accumulator.expired_readings.values()
+                ),
+            ],
         )
 
 
@@ -1057,7 +1137,7 @@ class GroupPowerSensor(GroupSensor):
         """Sum usable readings and report any missing sources or difference base."""
         values: dict[str, float] = {}
         has_base_reading = False
-        for ref, weight in self._weights.items():
+        for ref, weight in self._active_weights.items():
             reading = read_measurement(
                 self._async_source_state(ref), SensorDeviceClass.POWER
             )
@@ -1067,7 +1147,9 @@ class GroupPowerSensor(GroupSensor):
             values[ref] = weight * reading.value
         self._attr_available = (
             has_base_reading if self._is_difference else bool(self._weights)
-        ) and (not self._require_all_sources or len(values) == len(self._weights))
+        ) and (
+            not self._require_all_sources or len(values) == len(self._active_weights)
+        )
         self._attr_native_value = (
             fsum(values.values()) if self._attr_available else None
         )

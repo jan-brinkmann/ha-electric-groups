@@ -22,6 +22,7 @@ class SourceStatusState(StrEnum):
     MISSING_SOURCES = "missing_sources"
     NO_READINGS = "no_readings"
     NO_SOURCES = "no_sources"
+    OUTSIDE_WINDOW = "outside_window"
     WAITING_FOR_REPORTS = "waiting_for_reports"
     IMPORTING_HISTORY = "importing_history"
     MISSING_BASE = "missing_base"
@@ -38,6 +39,7 @@ class SourceStatus:
     missing_sources: tuple[str, ...] = ()
     pending_reports: tuple[str, ...] = ()
     unresolved_sources: int = 0
+    outside_window: tuple[str, ...] = ()
 
     @classmethod
     def untracked(cls, total_sources: int) -> SourceStatus:
@@ -57,4 +59,6 @@ class SourceStatus:
             attributes["pending_reports"] = list(self.pending_reports)
         if self.unresolved_sources:
             attributes["unresolved_sources"] = self.unresolved_sources
+        if self.outside_window:
+            attributes["outside_window"] = list(self.outside_window)
         return attributes

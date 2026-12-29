@@ -1,6 +1,7 @@
 """Count active members and their explicitly assigned on/off entities."""
 
 from collections.abc import Callable
+from datetime import datetime
 from math import isclose
 
 from homeassistant.components.sensor import (
@@ -34,6 +35,7 @@ from .const import (
     ENTITY_FIELDS,
     GROUP_DIFFERENCE,
 )
+from .membership import async_track_membership, device_windows
 from .sources import (
     CONTROL_DOMAINS,
     ON_OFF_DOMAINS,
@@ -83,6 +85,7 @@ class GroupActiveDevicesSensor(SensorEntity):
         self._on_off_inputs: dict[str, set[str]] = {}
         self._input_issues: dict[str, str] = {}
         self._unsub_states: Callable[[], None] | None = None
+        self._unsub_membership: Callable[[], None] | None = None
 
     async def async_added_to_hass(self) -> None:
         """Discover the current inputs and follow changes until the group unloads."""
@@ -103,22 +106,31 @@ class GroupActiveDevicesSensor(SensorEntity):
 
     @callback
     def _async_unsubscribe(self) -> None:
-        """Remove the listeners for the previous input entity IDs."""
+        """Stop listening to the previous inputs and membership boundary."""
         if self._unsub_states is not None:
             self._unsub_states()
             self._unsub_states = None
+        if self._unsub_membership is not None:
+            self._unsub_membership()
+            self._unsub_membership = None
 
     @callback
-    def _async_subscribe(self) -> None:
-        """Resolve the current controls, threshold sensors, and on/off entities."""
+    def _async_subscribe(self, boundary_time: datetime | None = None) -> None:
+        """Resolve detection inputs only for members within their date windows."""
+        self._async_unsubscribe()
         registry = er.async_get(self.hass)
         self._member_ids = member_device_ids(
             self.hass, self._data, is_difference=self._is_difference
         )
+        inactive, self._unsub_membership = async_track_membership(
+            self.hass,
+            device_windows(self._data),
+            self._async_membership_changed,
+            boundary_time,
+        )
+        members = self._member_ids - inactive
         explicit_members = {
-            device_id
-            for device_id in self._member_ids
-            if self._on_off_entities.get(device_id)
+            device_id for device_id in members if self._on_off_entities.get(device_id)
         }
         current_thresholds: dict[str, tuple[er.RegistryEntry, float]] = {}
         for saved_device_id, threshold in self._thresholds.items():
@@ -126,7 +138,7 @@ class GroupActiveDevicesSensor(SensorEntity):
             if (
                 entity is None
                 or (device_id := entity.device_id) is None
-                or device_id not in self._member_ids
+                or device_id not in members
                 or device_id in explicit_members
             ):
                 continue
@@ -135,7 +147,7 @@ class GroupActiveDevicesSensor(SensorEntity):
                 current_thresholds[device_id] = entity, threshold["watts"]
 
         # A saved override still suppresses relay detection if its inputs disappear.
-        switchable_members = self._member_ids.difference(
+        switchable_members = members.difference(
             self._thresholds, current_thresholds, explicit_members
         )
         self._controls = {
@@ -152,7 +164,7 @@ class GroupActiveDevicesSensor(SensorEntity):
             device_id: "unconfigured"
             if device_id in switchable_members
             else "unavailable"
-            for device_id in self._member_ids.difference(
+            for device_id in members.difference(
                 self._controls, self._power_inputs, explicit_members
             )
         }
@@ -184,11 +196,16 @@ class GroupActiveDevicesSensor(SensorEntity):
             for ref in self._source_refs
             if (entity_id := er.async_resolve_entity_id(registry, ref)) is not None
         }
-        self._async_unsubscribe()
         if inputs:
             self._unsub_states = async_track_state_change_event(
                 self.hass, inputs, self._async_state_changed
             )
+
+    @callback
+    def _async_membership_changed(self, boundary_time: datetime | None) -> None:
+        """Recalculate counts and issues at a boundary without a state change."""
+        self._async_subscribe(boundary_time)
+        self._async_state_changed()
 
     @callback
     def _async_device_removed(
@@ -199,8 +216,7 @@ class GroupActiveDevicesSensor(SensorEntity):
             event.data["action"] == "remove"
             and event.data["device_id"] in self._member_ids
         ):
-            self._async_subscribe()
-            self._async_state_changed()
+            self._async_membership_changed(None)
 
     @callback
     def _async_registry_changed(
@@ -231,8 +247,7 @@ class GroupActiveDevicesSensor(SensorEntity):
                 )
             )
         ):
-            self._async_subscribe()
-            self._async_state_changed()
+            self._async_membership_changed(None)
 
     @callback
     def _async_state_changed(

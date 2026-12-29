@@ -101,10 +101,12 @@ from custom_components.electric_groups.const import (
     ATTR_DEVICE_DETECTION_ISSUES,
     CONF_BASE_DEVICE,
     CONF_CONFIGURE_DEVICE_DETECTION,
+    CONF_CONFIGURE_MEMBERSHIP,
     CONF_DEVICES,
     CONF_ENERGY_ENTITIES,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
+    CONF_MEMBER_WINDOWS,
     CONF_NAME_PREFIXES,
     CONF_ON_OFF_ENTITIES,
     CONF_POWER_ENTITIES,
@@ -121,9 +123,11 @@ from custom_components.electric_groups.const import (
 from custom_components.electric_groups.energy import EnergyGap, EnergyState
 from custom_components.electric_groups.history_rebuild import rebuild_store
 from custom_components.electric_groups.members import _period_start
+from custom_components.electric_groups.membership import MembershipWindow
 from custom_components.electric_groups.sources import SourceWeights
 from custom_components.electric_groups.statistics import (
     History,
+    combine_statistics,
     deviation_statistics_metadata,
     energy_statistics_metadata,
     read_period_energy,
@@ -184,7 +188,7 @@ def register_control(hass: HomeAssistant, device_id: str, entity_id: str) -> str
 async def submit_group(
     hass: HomeAssistant, entry: ConfigEntry, group_type: str, data: dict
 ):
-    """Submit member selections and optional thresholds through the native forms."""
+    """Submit member selections, optional thresholds and membership dates."""
     manager = hass.config_entries.subentries
     form = await manager.async_init(
         (entry.entry_id, group_type), context={"source": "user"}
@@ -192,12 +196,19 @@ async def submit_group(
     assert form["type"] is FlowResultType.FORM
     selection = data.copy()
     thresholds = selection.pop(CONF_POWER_THRESHOLDS, None)
+    windows = selection.pop(CONF_MEMBER_WINDOWS, None)
+    if windows is not None:
+        selection[CONF_CONFIGURE_MEMBERSHIP] = True
     if thresholds is not None:
         selection[CONF_CONFIGURE_DEVICE_DETECTION] = True
     result = await manager.async_configure(form["flow_id"], selection)
     if thresholds is not None and result.get("step_id") == "device_detection":
         result = await manager.async_configure(
             form["flow_id"], {CONF_POWER_THRESHOLDS: thresholds}
+        )
+    if windows is not None and result.get("step_id") == "membership":
+        result = await manager.async_configure(
+            form["flow_id"], {CONF_MEMBER_WINDOWS: windows}
         )
     await hass.async_block_till_done()
     return result
@@ -290,6 +301,411 @@ async def enable_entity(hass: HomeAssistant, entity_id: str) -> None:
         hass, dt_util.utcnow() + timedelta(seconds=RELOAD_AFTER_UPDATE_DELAY + 1)
     )
     await hass.async_block_till_done()
+
+
+async def test_membership_flow(recorder_mock: Recorder, hass: HomeAssistant) -> None:
+    """Only non-base devices can have one window, even with individual sensors."""
+    entry = await create_integration(hass)
+    base = register_meter_device(hass, "Main", "main")
+    member = register_meter_device(hass, "Plug", "plug")
+    other = register_meter_device(hass, "Other", "other")
+    for name in ("main", "plug", "other"):
+        set_energy(hass, f"sensor.{name}", 12)
+    data = {
+        CONF_NAME: "Remaining",
+        CONF_BASE_DEVICE: base,
+        CONF_ENERGY_ENTITIES: ["sensor.plug"],
+        CONF_CONFIGURE_MEMBERSHIP: True,
+    }
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, GROUP_DIFFERENCE), context={"source": "user"}
+    )
+    flow_id = form["flow_id"]
+    form = await manager.async_configure(flow_id, data)
+    assert form["step_id"] == "membership"
+    selector = form["data_schema"].schema[CONF_MEMBER_WINDOWS].serialize()
+    fields = selector["selector"]["object"]["fields"]
+    assert fields["device_id"]["selector"]["select"]["options"] == [
+        {"label": "Plug", "value": member}
+    ]
+    for key in ("start_date", "end_date"):
+        assert fields[key]["selector"] == {"date": {}}
+        assert not fields[key].get("required")
+    for key in ("start_time", "end_time"):
+        assert fields[key]["selector"] == {"time": {"no_second": True}}
+        assert not fields[key].get("required")
+    row = {"device_id": member, "start_date": "2026-03-29"}
+    for device_id in (base, other):
+        with pytest.raises(InvalidData):
+            await manager.async_configure(
+                flow_id, {CONF_MEMBER_WINDOWS: [{"device_id": device_id}]}
+            )
+    for choices, error in (
+        ([row, row], "duplicate_member_window"),
+        ([row | {"end_date": "2026-03-28"}], "reversed_member_window"),
+        ([row | {"end_time": "12:02:00"}], "member_time_requires_date"),
+        (
+            [
+                row
+                | {"start_time": "12:02", "end_date": "2026-03-29", "end_time": "12:02"}
+            ],
+            "reversed_member_window",
+        ),
+    ):
+        result = await manager.async_configure(flow_id, {CONF_MEMBER_WINDOWS: choices})
+        assert result["errors"] == {CONF_MEMBER_WINDOWS: error}
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin")):
+        result = await manager.async_configure(
+            flow_id, {CONF_MEMBER_WINDOWS: [row | {"start_time": "02:17"}]}
+        )
+        assert result["errors"] == {CONF_MEMBER_WINDOWS: "invalid_member_time"}
+    result = await manager.async_configure(flow_id, {CONF_MEMBER_WINDOWS: [row]})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    (group,) = entry.subentries.values()
+    assert group.data[CONF_MEMBER_WINDOWS] == {member: {"start_date": "2026-03-29"}}
+    context = {"source": "reconfigure", "subentry_id": group.subentry_id}
+    form = await manager.async_init((entry.entry_id, GROUP_DIFFERENCE), context=context)
+    result = await manager.async_configure(
+        form["flow_id"], data | {CONF_CONFIGURE_MEMBERSHIP: False}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert group.data[CONF_MEMBER_WINDOWS] == {member: {"start_date": "2026-03-29"}}
+    form = await manager.async_init((entry.entry_id, GROUP_DIFFERENCE), context=context)
+    form = await manager.async_configure(form["flow_id"], data)
+    field = next(iter(form["data_schema"].schema))
+    assert field.description["suggested_value"] == [row]
+    result = await manager.async_configure(form["flow_id"], {})
+    assert result["reason"] == "membership_updated"
+    assert CONF_MEMBER_WINDOWS not in group.data
+
+
+async def test_edit_membership_without_rebuild(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Adding and removing dates updates live membership and preserves energy."""
+    entry = await create_integration(hass)
+    member = register_meter_device(hass, "Plug", "plug")
+    relay = register_control(hass, member, "switch.plug")
+    hass.states.async_set(relay, STATE_ON)
+    set_energy(hass, "sensor.plug", 10)
+    data = {CONF_NAME: "Window", CONF_DEVICES: [member]}
+    result = await submit_group(hass, entry, GROUP_SUM, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    energy, count = "sensor.window_energy", "sensor.window_active_devices"
+    set_energy(hass, "sensor.plug", 15)
+    assert_value(hass, energy, 5)
+    assert_active_counts(hass, count, {member: 1})
+    manager = hass.config_entries.subentries
+    context = {"source": "reconfigure", "subentry_id": group.subentry_id}
+    yesterday = (dt_util.now().date() - timedelta(days=1)).isoformat()
+    window = {"device_id": member, "end_date": yesterday}
+    with patch.object(sensor, "rebuild_history") as rebuild:
+        for choices, reason in (
+            ([window], "membership_updated"),
+            ([window], "reconfigure_successful"),
+            ([], "membership_updated"),
+        ):
+            form = await manager.async_init(
+                (entry.entry_id, GROUP_SUM), context=context
+            )
+            form = await manager.async_configure(
+                form["flow_id"], data | {CONF_CONFIGURE_MEMBERSHIP: True}
+            )
+            result = await manager.async_configure(
+                form["flow_id"], {CONF_MEMBER_WINDOWS: choices}
+            )
+            assert result["reason"] == reason
+            await hass.async_block_till_done()
+            assert CONF_HISTORY_REBUILD_ID not in group.data
+            assert_active_counts(hass, count, {} if choices else {member: 1})
+            assert_value(hass, energy, 5)
+            if choices:
+                set_energy(hass, "sensor.plug", 25)
+        rebuild.assert_not_called()
+    set_energy(hass, "sensor.plug", 26)
+    assert_value(hass, energy, 6)
+
+
+@pytest.mark.parametrize("group_type", [GROUP_SUM, GROUP_DIFFERENCE])
+async def test_membership_live_boundaries(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    group_type: str,
+) -> None:
+    """Activate at local midnight and retain only the signed in-window change."""
+    start = datetime(2026, 3, 28, 23, tzinfo=UTC)
+    end = start + timedelta(hours=23)
+    freezer.move_to(start - timedelta(hours=1))
+    entry = await create_integration(hass)
+    member = register_meter_device(hass, "Plug", "plug", "watts")
+    set_energy(hass, "sensor.plug", 50)
+    set_power(hass, "sensor.watts", 30)
+    data = {
+        CONF_NAME: "Window",
+        CONF_DEVICES: [member],
+        CONF_MEMBER_WINDOWS: [
+            {"device_id": member, "start_date": "2026-03-29", "end_date": "2026-03-29"}
+        ],
+        CONF_POWER_THRESHOLDS: [{"entity_id": "sensor.watts", "watts": 10}],
+    }
+    difference = group_type == GROUP_DIFFERENCE
+    if difference:
+        data[CONF_BASE_DEVICE] = register_meter_device(hass, "Base", "base", "power")
+        set_energy(hass, "sensor.base", 100)
+        set_power(hass, "sensor.power", 80)
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin")):
+        result = await submit_group(hass, entry, group_type, data)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        energy, power = "sensor.window_energy", "sensor.window_power"
+        count = "sensor.window_active_devices"
+        assert_active_counts(hass, count, {})
+        set_energy(hass, "sensor.plug", 80)
+        assert_value(hass, energy, 0)
+        assert_value(hass, power, 80 if difference else 0)
+        status = hass.states.get("sensor.window_energy_source_status")
+        assert status is not None
+        assert status.state == ("complete" if difference else "outside_window")
+        assert status.attributes["outside_window"] == ["sensor.plug"]
+        assert status.attributes["total_sources"] == int(difference)
+        async_fire_time_changed(hass, start)
+        freezer.move_to(start)
+        await hass.async_block_till_done()
+        assert_value(hass, power, 50 if difference else 30)
+        assert_active_counts(hass, count, {member: 1})
+        set_energy(hass, "sensor.plug", 83)
+        if difference:
+            set_energy(hass, "sensor.base", 105)
+        assert_value(hass, energy, 2 if difference else 3)
+        async_fire_time_changed(hass, end)
+        freezer.move_to(end)
+        await hass.async_block_till_done()
+        assert_value(hass, power, 80 if difference else 0)
+        assert_active_counts(hass, count, {})
+        set_energy(hass, "sensor.plug", 200)
+        set_power(hass, "sensor.watts", STATE_UNAVAILABLE)
+        if difference:
+            set_energy(hass, "sensor.base", 107)
+        assert_value(hass, energy, 4 if difference else 3)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert_value(hass, energy, 4 if difference else 3)
+        assert_value(hass, power, 80 if difference else 0)
+        assert_active_counts(hass, count, {})
+        assert_detection_issues(hass, count, {})
+
+
+@pytest.mark.parametrize("group_type", [GROUP_SUM, GROUP_DIFFERENCE])
+async def test_timed_membership_deviation(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    group_type: str,
+) -> None:
+    """Compare only in-window changes and retain the closing reading on reload."""
+    start = datetime(2026, 3, 29, 1, 13, tzinfo=UTC)
+    end = start + timedelta(minutes=14)
+    freezer.move_to(start - timedelta(minutes=5))
+    entry = await create_integration(hass)
+    member = register_meter_device(hass, "Plug", "plug", "watts")
+    set_energy(hass, "sensor.plug", 50)
+    set_power(hass, "sensor.watts", 30)
+    data = {
+        CONF_NAME: "Timed",
+        CONF_DEVICES: [member],
+        CONF_MEMBER_WINDOWS: [
+            {
+                "device_id": member,
+                "start_date": "2026-03-29",
+                "start_time": "03:13",
+                "end_date": "2026-03-29",
+                "end_time": "03:27:59",
+            }
+        ],
+    }
+    difference = group_type == GROUP_DIFFERENCE
+    if difference:
+        data[CONF_BASE_DEVICE] = register_meter_device(hass, "Base", "base", "power")
+        set_energy(hass, "sensor.base", 100)
+        set_power(hass, "sensor.power", 80)
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin")):
+        result = await submit_group(hass, entry, group_type, data)
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        energy, deviation = "sensor.timed_energy", "sensor.timed_deviation"
+        (group,) = entry.subentries.values()
+        assert group.data[CONF_MEMBER_WINDOWS][member]["start_time"] == "03:13:00"
+        assert group.data[CONF_MEMBER_WINDOWS][member]["end_time"] == "03:27:00"
+        await enable_entity(hass, deviation)
+        set_energy(hass, "sensor.plug", 80)
+        assert_value(hass, energy, 0)
+        async_fire_time_changed(hass, start)
+        freezer.move_to(start)
+        await hass.async_block_till_done()
+        assert_value(hass, deviation, -100 if difference else 0)
+        assert_value(hass, "sensor.timed_power", 50 if difference else 30)
+        set_energy(hass, "sensor.plug", 83)
+        if difference:
+            assert_value(hass, deviation, -97)
+            set_energy(hass, "sensor.base", 105)
+        assert_value(hass, energy, 2 if difference else 3)
+        assert_value(hass, deviation, -100 if difference else 0)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert_value(hass, deviation, -100 if difference else 0)
+        async_fire_time_changed(hass, end)
+        freezer.move_to(end)
+        await hass.async_block_till_done()
+        set_energy(hass, "sensor.plug", 99)
+        assert_value(hass, "sensor.timed_power", 80 if difference else 0)
+        assert_value(hass, deviation, -100 if difference else 0)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert_value(hass, deviation, -100 if difference else 0)
+
+
+async def test_membership_counts_controls_and_assignments(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Count only eligible device controls and assigned entities at each boundary."""
+    start = datetime(2026, 3, 29, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    freezer.move_to(start - timedelta(hours=1))
+    entry = await create_integration(hass)
+    plug = register_meter_device(hass, "Plug")
+    lamps = register_meter_device(hass, "Lamps")
+    always = register_meter_device(hass, "Always")
+    for device_id, entity_id in (
+        (plug, "switch.plug"),
+        (lamps, "switch.lamps"),
+        (always, "light.always"),
+    ):
+        hass.states.async_set(register_control(hass, device_id, entity_id), STATE_ON)
+    for entity_id in ("input_boolean.left", "input_boolean.right"):
+        hass.states.async_set(entity_id, STATE_ON)
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", UTC):
+        form = await submit_group(
+            hass,
+            entry,
+            GROUP_SUM,
+            {
+                CONF_NAME: "Lights",
+                CONF_DEVICES: [plug, lamps, always],
+                CONF_CONFIGURE_DEVICE_DETECTION: True,
+                CONF_CONFIGURE_MEMBERSHIP: True,
+            },
+        )
+        manager = hass.config_entries.subentries
+        form = await manager.async_configure(
+            form["flow_id"],
+            {
+                CONF_ON_OFF_ENTITIES: [
+                    {
+                        "device_id": lamps,
+                        "entities": ["input_boolean.left", "input_boolean.right"],
+                    }
+                ]
+            },
+        )
+        assert form["step_id"] == "membership"
+        result = await manager.async_configure(
+            form["flow_id"],
+            {
+                CONF_MEMBER_WINDOWS: [
+                    {"device_id": plug, "start_date": "2026-03-29"},
+                    {"device_id": lamps, "end_date": "2026-03-29"},
+                ]
+            },
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        count = "sensor.lights_active_devices"
+        assert_active_counts(hass, count, {always: 1, lamps: 2})
+        async_fire_time_changed(hass, start)
+        freezer.move_to(start)
+        await hass.async_block_till_done()
+        assert_active_counts(hass, count, {always: 1, plug: 1, lamps: 2})
+        async_fire_time_changed(hass, end)
+        freezer.move_to(end)
+        await hass.async_block_till_done()
+        assert_active_counts(hass, count, {always: 1, plug: 1})
+        hass.states.async_set("input_boolean.left", STATE_UNAVAILABLE)
+        assert_detection_issues(hass, count, {})
+        assert_active_counts(hass, count, {always: 1, plug: 1})
+
+
+async def test_membership_end_releases_missing_meter(
+    recorder_mock: Recorder, hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """A missing meter stops blocking strict mode when its end date passes."""
+    end = datetime(2026, 3, 30, tzinfo=UTC)
+    freezer.move_to(end - timedelta(hours=1))
+    entry = await create_integration(hass)
+    member = register_meter_device(hass, "Plug", "plug")
+    set_energy(hass, "sensor.plug", 5)
+    set_energy(hass, "sensor.other", 10)
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", UTC):
+        result = await submit_group(
+            hass,
+            entry,
+            GROUP_SUM,
+            {
+                CONF_NAME: "Window",
+                CONF_DEVICES: [member],
+                CONF_ENERGY_ENTITIES: ["sensor.other"],
+                CONF_MEMBER_WINDOWS: [{"device_id": member, "end_date": "2026-03-29"}],
+            },
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        set_energy(hass, "sensor.plug", 7)
+        set_energy(hass, "sensor.plug", STATE_UNAVAILABLE)
+        set_energy(hass, "sensor.other", 11)
+        assert_unavailable(hass, "sensor.window_energy")
+        async_fire_time_changed(hass, end)
+        freezer.move_to(end)
+        await hass.async_block_till_done()
+        assert_value(hass, "sensor.window_energy", 3)
+        set_energy(hass, "sensor.plug", 50)
+        assert_value(hass, "sensor.window_energy", 3)
+
+
+def test_membership_statistics() -> None:
+    """Use the best opening sum and retain the final signed change after expiry."""
+    start = datetime(2026, 3, 29, tzinfo=UTC).timestamp()
+    end = start + 86400
+    hourly = {
+        "base": [
+            {"start": start - 3600, "state": 100, "sum": 10},
+            {"start": start, "state": 105, "sum": 15},
+            {"start": end - 3600, "state": 120, "sum": 30},
+            {"start": end, "state": 121, "sum": 31},
+        ],
+        "plug": [
+            {"start": start - 3600, "state": 40, "sum": 20},
+            {"start": start, "state": 44, "sum": 24},
+            {"start": end - 3600, "state": 50, "sum": 30},
+            {"start": end, "state": 100, "sum": 80},
+        ],
+    }
+    short = {
+        "plug": [
+            {"start": start - 300, "state": 41, "sum": 21},
+            {"start": start, "state": 42, "sum": 22},
+            {"start": end - 300, "state": 51, "sum": 31},
+        ]
+    }
+    history = combine_statistics(
+        hourly,
+        short,
+        {"base": 1, "plug": -1},
+        windows={"plug": MembershipWindow(start, end)},
+    )
+    assert [row["sum"] for row in history.energy.hourly] == [10, 12, 20, 21]
+    assert [row["sum"] for row in history.energy.short_term] == [9, 20]
+    assert [row["mean"] for row in history.deviation.hourly] == [-90, -90, -90, -90]
+    assert history.state["total"] == 21
 
 
 async def test_sum_group_device_and_entity_selection(
@@ -1606,6 +2022,189 @@ def test_members_period_start(period: str, expected: str) -> None:
     now = datetime(2026, 3, 29, 20, 17, tzinfo=UTC)
     with patch.object(dt_util, "DEFAULT_TIME_ZONE", ZoneInfo("Europe/Berlin")):
         assert _period_start(period, now) == datetime.fromisoformat(expected)
+
+
+async def test_timed_membership_history_and_overview(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Use retained meter states on both sides of a five-minute boundary."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    ws = await hass_ws_client()
+    start = datetime(2026, 3, 29, 10, tzinfo=UTC)
+    freezer.move_to(start)
+    await hass.async_start()
+    meter = "sensor.plug"
+    member = register_meter_device(hass, "Plug", "plug")
+    for minute, value in ((1, 100), (3, 103), (6, 105), (7, 110), (8, 150)):
+        freezer.move_to(start + timedelta(minutes=minute))
+        set_energy(hass, meter, value)
+        await async_wait_recording_done(hass)
+    freezer.move_to(start + timedelta(minutes=11))
+    do_adhoc_statistics(hass, start=start + timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(meter),
+        [
+            StatisticData(start=start, state=103, sum=3),
+            StatisticData(start=start + timedelta(minutes=5), state=150, sum=50),
+        ],
+        StatisticsShortTerm,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", UTC):
+        result = await submit_group(
+            hass,
+            entry,
+            GROUP_SUM,
+            {
+                CONF_NAME: "Timed",
+                CONF_DEVICES: [member],
+                CONF_IMPORT_HISTORY: True,
+                CONF_MEMBER_WINDOWS: [
+                    {
+                        "device_id": member,
+                        "start_date": "2026-03-29",
+                        "start_time": "10:02",
+                        "end_date": "2026-03-29",
+                        "end_time": "10:08",
+                    }
+                ],
+            },
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert_value(hass, "sensor.timed_energy", 10)
+        await enable_entity(hass, "sensor.timed_deviation")
+        assert_value(hass, "sensor.timed_deviation", 0)
+        (group_id,) = entry.subentries
+        for period in ("membership", "today"):
+            await ws.send_json_auto_id(
+                {
+                    "type": f"{DOMAIN}/period_energy",
+                    "group_id": group_id,
+                    "entity_ids": [meter],
+                    "period": period,
+                }
+            )
+            assert (await ws.receive_json())["result"] == {meter: 10}
+        rows = await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start,
+            start + timedelta(minutes=10),
+            {"sensor.timed_energy", "sensor.timed_deviation"},
+            "5minute",
+            None,
+            {"sum", "mean"},
+        )
+        assert [row["sum"] for row in rows["sensor.timed_energy"]] == [3, 10]
+        assert [row["mean"] for row in rows["sensor.timed_deviation"]] == [0, 0]
+
+
+async def test_membership_history_and_overview(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Clip the same meter in imports, rebuilds and the members overview."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    ws = await hass_ws_client()
+    start = datetime(2026, 3, 29, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    freezer.move_to(end + timedelta(hours=2, minutes=1))
+    await hass.async_start()
+    do_adhoc_statistics(hass, start=end + timedelta(hours=1, minutes=55))
+    await async_wait_recording_done(hass)
+    meter = "sensor.plug"
+    member = register_meter_device(hass, "Plug", "plug")
+    set_energy(hass, meter, 100)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(meter),
+        [
+            StatisticData(start=instant, state=value, sum=value)
+            for instant, value in (
+                (start - timedelta(hours=1), 30),
+                (start, 32),
+                (end - timedelta(hours=1), 40),
+                (end, 50),
+                (end + timedelta(hours=1), 100),
+            )
+        ],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    data = {CONF_NAME: "Window", CONF_DEVICES: [member]}
+    dates = {"start_date": "2026-03-29", "end_date": "2026-03-29"}
+    with patch.object(dt_util, "DEFAULT_TIME_ZONE", UTC):
+        result = await submit_group(
+            hass,
+            entry,
+            GROUP_SUM,
+            data
+            | {
+                CONF_IMPORT_HISTORY: True,
+                CONF_MEMBER_WINDOWS: [{"device_id": member, **dates}],
+            },
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        (group,) = entry.subentries.values()
+        target = "sensor.window_energy"
+        assert_value(hass, target, 10)
+        assert entry.runtime_data.states[group.subentry_id]["meters"] == {}
+        set_energy(hass, meter, 110)
+        assert_value(hass, target, 10)
+        command = {"group_id": group.subentry_id}
+        await ws.send_json_auto_id(command | {"type": f"{DOMAIN}/members"})
+        overview = (await ws.receive_json())["result"]
+        assert overview["sensors"][0]["membership"] == {**dates, "active": False}
+        query = command | {
+            "type": f"{DOMAIN}/period_energy",
+            "entity_ids": [meter],
+        }
+        for period, expected in (
+            ("membership", 10),
+            ("month", 10),
+            ("yesterday", 10),
+            ("today", 0),
+        ):
+            await ws.send_json_auto_id(query | {"period": period})
+            assert (await ws.receive_json())["result"] == {meter: expected}
+        await ws.send_json_auto_id(
+            query
+            | {"period": "custom", "start_date": "2026-03-28", "end_date": "2026-03-30"}
+        )
+        assert (await ws.receive_json())["result"] == {meter: 10}
+
+        manager = hass.config_entries.subentries
+        form = await manager.async_init(
+            (entry.entry_id, GROUP_SUM),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        flow_id = form["flow_id"]
+        form = await manager.async_configure(
+            flow_id,
+            data | {CONF_REBUILD_HISTORY: True, CONF_CONFIGURE_MEMBERSHIP: True},
+        )
+        assert form["step_id"] == "membership"
+        form = await manager.async_configure(
+            flow_id,
+            {CONF_MEMBER_WINDOWS: [{"device_id": member, "start_date": "2026-03-30"}]},
+        )
+        assert form["step_id"] == "confirm_rebuild"
+        await manager.async_configure(flow_id, {"confirm_rebuild": True})
+        await hass.async_block_till_done()
+        assert_value(hass, target, 70)
+        set_energy(hass, meter, 111)
+        assert_value(hass, target, 71)
+        await ws.send_json_auto_id(query | {"period": "month"})
+        assert (await ws.receive_json())["result"] == {meter: 60}
 
 
 async def test_group_members_period_energy(
@@ -3963,6 +4562,7 @@ async def test_rebuild_existing_energy_history(
         weights: SourceWeights,
         *,
         deviation_entity_id: str | None,
+        windows: dict[str, MembershipWindow],
     ) -> EnergyState:
         """Simulate a Recorder failure during or just after the transaction."""
         rebuild = partial(
@@ -3972,6 +4572,7 @@ async def test_rebuild_existing_energy_history(
             source_ids,
             weights,
             deviation_entity_id=deviation_entity_id,
+            windows=windows,
         )
         if interruption == "before_commit":
             with patch.object(
@@ -4266,6 +4867,7 @@ async def test_rebuild_waits_for_saved_selection(
         weights: SourceWeights,
         *,
         deviation_entity_id: str | None,
+        windows: dict[str, MembershipWindow],
     ) -> EnergyState:
         """Check the persisted flow result when Recorder starts the rebuild."""
         saved = hass_storage[storage_key]["data"][group.subentry_id]
@@ -4279,6 +4881,7 @@ async def test_rebuild_waits_for_saved_selection(
             source_ids,
             weights,
             deviation_entity_id=deviation_entity_id,
+            windows=windows,
         )
 
     with patch.object(

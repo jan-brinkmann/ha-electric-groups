@@ -39,11 +39,13 @@
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
             "require_all_on": "Require all controls to be on",
+            "configure_membership": "Configure membership windows",
             "configure_device_detection": "Configure on/off detection",
             "import_history": "Import energy history"
           },
           "data_description": {
             "require_all_on": "When enabled, the group switch shows on only when all its switches and lights are on. Otherwise, a single on entity is enough.",
+            "configure_membership": "Set a window for energy, deviation, power and the active device count.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
             "import_history": "Calculate group energy and deviation history from the recorded energy statistics of the selected sources."
           }
@@ -58,11 +60,21 @@
             "power_entities": "Power sensors",
             "require_all_on": "Require all controls to be on",
             "rebuild_history": "Rebuild energy history",
+            "configure_membership": "Configure membership windows",
             "configure_device_detection": "Configure on/off detection"
           },
           "data_description": {
             "require_all_on": "When enabled, the group switch shows on only when all its switches and lights are on. Otherwise, a single on entity is enough.",
+            "rebuild_history": "Enable this option to apply membership changes to the group’s past energy readings.",
+            "configure_membership": "Add, edit or remove membership windows for energy, deviation, power and the active device count.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step."
+          }
+        },
+        "membership": {
+          "title": "Membership windows",
+          "description": "Add one row per member with a window. Select a start date, an end date or both. A date without a time includes the whole day. A time sets the exact minute of entry or exit in Home Assistant’s time zone. Remove the row to clear the limit.",
+          "data": {
+            "member_windows": "Membership windows"
           }
         },
         "device_detection": {
@@ -89,6 +101,11 @@
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
         "threshold_requires_member_power": "Choose a power sensor included in the group.",
+        "select_membership_member": "Choose a member device.",
+        "duplicate_member_window": "Set at most one window per device.",
+        "member_time_requires_date": "Choose a date for each time.",
+        "invalid_member_time": "Choose a valid time in Home Assistant’s time zone.",
+        "reversed_member_window": "The end must be later than the start.",
         "no_detection_members": "First add a device to the group or select a sensor on a member device.",
         "duplicate_power_threshold": "Set at most one power threshold per device.",
         "invalid_power_threshold": "Enter a finite threshold in watts.",
@@ -101,6 +118,7 @@
         "history_requires_recorded_sensor": "Enable the group energy sensor and make sure Recorder records it."
       },
       "abort": {
+        "membership_updated": "Membership windows saved. The existing energy history is preserved. To apply the changes to past readings, edit the group again, enable **Rebuild energy history** and confirm the rebuild.",
         "history_rebuild_scheduled": "The energy history rebuild has been scheduled.",
         "rebuild_group_changed": "The group has changed since you opened this dialog. Open the group settings again."
       }
@@ -120,11 +138,13 @@
             "devices": "Devices to subtract",
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
+            "configure_membership": "Configure membership windows",
             "configure_device_detection": "Configure on/off detection",
             "base_device": "Base device",
             "import_history": "Import energy history"
           },
           "data_description": {
+            "configure_membership": "Set a window for energy, deviation, power and the active device count.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
             "import_history": "Calculate group energy and deviation history from the recorded energy statistics of the selected sources."
           }
@@ -139,10 +159,20 @@
             "power_entities": "Power sensors to subtract",
             "base_device": "Base device",
             "rebuild_history": "Rebuild energy history",
+            "configure_membership": "Configure membership windows",
             "configure_device_detection": "Configure on/off detection"
           },
           "data_description": {
+            "rebuild_history": "Enable this option to apply membership changes to the group’s past energy readings.",
+            "configure_membership": "Add, edit or remove membership windows for energy, deviation, power and the active device count.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step."
+          }
+        },
+        "membership": {
+          "title": "Membership windows",
+          "description": "Add one row per member with a window. Select a start date, an end date or both. A date without a time includes the whole day. A time sets the exact minute of entry or exit in Home Assistant’s time zone. Remove the row to clear the limit.",
+          "data": {
+            "member_windows": "Membership windows"
           }
         },
         "device_detection": {
@@ -169,6 +199,11 @@
         "empty_name": "Enter a name for the group.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
         "threshold_requires_member_power": "Choose a power sensor included in the group.",
+        "select_membership_member": "Choose a member device.",
+        "duplicate_member_window": "Set at most one window per device.",
+        "member_time_requires_date": "Choose a date for each time.",
+        "invalid_member_time": "Choose a valid time in Home Assistant’s time zone.",
+        "reversed_member_window": "The end must be later than the start.",
         "no_detection_members": "First add a device to the group or select a sensor on a member device.",
         "duplicate_power_threshold": "Set at most one power threshold per device.",
         "invalid_power_threshold": "Enter a finite threshold in watts.",
@@ -183,6 +218,7 @@
         "overlapping_base": "A base sensor cannot also be a subtracted member."
       },
       "abort": {
+        "membership_updated": "Membership windows saved. The existing energy history is preserved. To apply the changes to past readings, edit the group again, enable **Rebuild energy history** and confirm the rebuild.",
         "history_rebuild_scheduled": "The energy history rebuild has been scheduled.",
         "rebuild_group_changed": "The group has changed since you opened this dialog. Open the group settings again."
       }
@@ -193,6 +229,15 @@
       "fields": {
         "device_id": { "name": "Group member" },
         "entities": { "name": "On/off entities" }
+      }
+    },
+    "member_windows": {
+      "fields": {
+        "device_id": { "name": "Group member" },
+        "start_date": { "name": "Start date" },
+        "start_time": { "name": "Start time" },
+        "end_date": { "name": "End date" },
+        "end_time": { "name": "End time" }
       }
     },
     "power_thresholds": {
@@ -247,16 +292,18 @@
           "partial": "Measurement from some sources",
           "missing_sources": "Required sources missing",
           "no_readings": "No readings available",
+          "outside_window": "All sources outside their membership windows",
           "no_sources": "No sources configured",
           "waiting_for_reports": "Waiting for new meter readings",
           "importing_history": "Importing energy history",
           "inactive": "Measurement sensor inactive"
         },
         "state_attributes": {
-          "total_sources": { "name": "Configured sources" },
+          "total_sources": { "name": "Sources currently included" },
           "available_sources": { "name": "Available sources" },
           "missing_sources": { "name": "Sources without a valid reading" },
           "pending_reports": { "name": "Pending meter reports" },
+          "outside_window": { "name": "Sources outside their membership window" },
           "unresolved_sources": { "name": "Sources without a matching entity" }
         }
       },
@@ -267,14 +314,16 @@
           "partial": "Measurement from some sources",
           "missing_sources": "Required sources missing",
           "no_readings": "No readings available",
+          "outside_window": "All sources outside their membership windows",
           "no_sources": "No sources configured",
           "missing_base": "No base power reading available",
           "inactive": "Measurement sensor inactive"
         },
         "state_attributes": {
-          "total_sources": { "name": "Configured sources" },
+          "total_sources": { "name": "Sources currently included" },
           "available_sources": { "name": "Available sources" },
           "missing_sources": { "name": "Sources without a valid reading" },
+          "outside_window": { "name": "Sources outside their membership window" },
           "unresolved_sources": { "name": "Sources without a matching entity" }
         }
       }

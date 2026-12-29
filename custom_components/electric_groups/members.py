@@ -1,8 +1,8 @@
 """Expose a group's configured members to its Home Assistant panel."""
 
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 
 import probatio as prob
 from homeassistant.components import panel_custom, websocket_api
@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     ACTIVE_DEVICES,
     CONF_BASE_DEVICE,
+    CONF_MEMBER_WINDOWS,
     CONF_NAME_PREFIXES,
     CONF_POWER_THRESHOLDS,
     CONF_SOURCES,
@@ -30,6 +31,7 @@ from .const import (
     MEASUREMENTS,
     MEMBERS_PANEL_PATH,
 )
+from .membership import MembershipWindow, source_windows
 from .name_prefixes import (
     DATA_DEFAULT_NAME_PREFIXES,
     SIGNAL_NAME_PREFIXES_CHANGED,
@@ -37,7 +39,7 @@ from .name_prefixes import (
 )
 from .source_status import source_status_signal
 from .sources import SourceWeights, member_device_ids
-from .statistics import async_wait_for_recorder, read_period_energy
+from .statistics import async_wait_for_recorder, read_member_energy, read_period_energy
 
 if TYPE_CHECKING:
     from . import ElectricGroupsEntry
@@ -81,6 +83,7 @@ class MemberSensor(TypedDict):
     measurement: SensorDeviceClass
     role: SensorRole
     issue: Literal["missing", "pending"] | None
+    membership: NotRequired[dict[str, str | bool]]
 
 
 async def async_register_members_panel(hass: HomeAssistant, _component: str) -> None:
@@ -148,11 +151,13 @@ def _sensor_role(weight: int | None, is_difference: bool) -> SensorRole:
 def _async_member_sensors(
     entities: er.EntityRegistry, entry: ElectricGroupsEntry, group: ConfigSubentry
 ) -> list[MemberSensor]:
-    """Resolve saved selections and annotate them with live source diagnostics."""
+    """Resolve saved selections, membership dates, and live source diagnostics."""
     sensors: list[MemberSensor] = []
     storage = getattr(entry, "runtime_data", None)
     statuses = storage.source_statuses if storage is not None else {}
     is_difference = group.subentry_type == GROUP_DIFFERENCE
+    dates = group.data.get(CONF_MEMBER_WINDOWS, {})
+    now = dt_util.utcnow().timestamp()
     for field, kind in ENTITY_FIELDS.items():
         status = statuses.get((group.subentry_id, kind))
         missing = set(status.missing_sources) if status else set()
@@ -174,17 +179,21 @@ def _async_member_sensors(
                 issue = "missing"
             elif entity_id in pending:
                 issue = "pending"
-            sensors.append(
-                MemberSensor(
-                    entity_id=entity_id,
-                    device_id=entity.device_id if entity else None,
-                    name=(entity.name or entity.original_name) if entity else None,
-                    registered=entity is not None,
-                    measurement=kind,
-                    role=_sensor_role(weights.get(entity_id), is_difference),
-                    issue=issue,
-                )
+            sensor = MemberSensor(
+                entity_id=entity_id,
+                device_id=entity.device_id if entity else None,
+                name=(entity.name or entity.original_name) if entity else None,
+                registered=entity is not None,
+                measurement=kind,
+                role=_sensor_role(weights.get(entity_id), is_difference),
+                issue=issue,
             )
+            if sensor["role"] != "base" and (bounds := dates.get(sensor["device_id"])):
+                sensor["membership"] = {
+                    **bounds,
+                    "active": MembershipWindow.from_dates(bounds).contains(now),
+                }
+            sensors.append(sensor)
     return sensors
 
 
@@ -425,6 +434,8 @@ def _period_bounds(
     period. Include the final day of a custom range up to the current instant.
     Raise ValueError for missing or reversed custom dates.
     """
+    if period == "membership":
+        return datetime(1970, 1, 1, tzinfo=UTC), now
     if period != "custom":
         current_period = _PREVIOUS_CALENDAR_PERIODS.get(period)
         end = _period_start(current_period, now) if current_period is not None else now
@@ -450,6 +461,7 @@ def _period_bounds(
             "week",
             "month",
             "year",
+            "membership",
             *_PREVIOUS_CALENDAR_PERIODS,
             *_ROLLING_PERIODS,
             "custom",
@@ -464,9 +476,10 @@ async def _async_websocket_period_energy(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Read kWh changes, optionally returning their inclusive local dates."""
-    if _async_find_group(hass, msg["group_id"]) is None:
+    if (configured := _async_find_group(hass, msg["group_id"])) is None:
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, "Group not found")
         return
+    _, group, _ = configured
     period = msg["period"]
     try:
         start, end = _period_bounds(
@@ -493,14 +506,38 @@ async def _async_websocket_period_energy(
     if start < end:
         recorder = get_instance(hass)
         await async_wait_for_recorder(recorder)
-        readings = await recorder.async_add_executor_job(
-            read_period_energy,
-            recorder,
-            msg["entity_ids"],
-            start,
-            end,
-            period in _ROLLING_PERIODS,
-        )
+        registry = er.async_get(hass)
+        windows = {
+            entity_id: window
+            for ref, window in source_windows(
+                registry,
+                group.data,
+                group.data[CONF_SOURCES][SensorDeviceClass.ENERGY],
+                is_difference=group.subentry_type == GROUP_DIFFERENCE,
+            ).items()
+            if (entity_id := er.async_resolve_entity_id(registry, ref))
+            in msg["entity_ids"]
+        }
+        if windows:
+            readings = await recorder.async_add_executor_job(
+                read_member_energy,
+                recorder,
+                msg["entity_ids"],
+                start,
+                end,
+                period in _ROLLING_PERIODS,
+                windows,
+                period == "membership",
+            )
+        elif period != "membership":
+            readings = await recorder.async_add_executor_job(
+                read_period_energy,
+                recorder,
+                msg["entity_ids"],
+                start,
+                end,
+                period in _ROLLING_PERIODS,
+            )
     connection.send_result(
         msg["id"], readings if dates is None else {**dates, "readings": readings}
     )
