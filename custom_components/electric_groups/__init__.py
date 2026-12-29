@@ -19,16 +19,18 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.setup import async_when_setup
 
 from .const import (
+    CONF_METER_HISTORY,
     CONF_NAME_PREFIXES,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
+    CONTINUATIONS,
     DEVIATION,
     DOMAIN,
     GROUP_DIFFERENCE,
     MEMBERS_PANEL_PATH,
     NAME,
 )
-from .energy import EnergyState
 from .history_rebuild import (
+    HistoryState,
     async_rebuild_lock,
     async_restore_rebuild_configs,
     rebuild_store,
@@ -36,6 +38,7 @@ from .history_rebuild import (
 from .members import async_register_members_panel
 from .name_prefixes import SIGNAL_NAME_PREFIXES_CHANGED
 from .source_status import SourceStatus, source_status_signal
+from .sources import continuation_meters
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -47,8 +50,8 @@ _SAVE_DELAY = 10
 class GroupStorage:
     """Share meter checkpoints, availability settings, and live diagnostics."""
 
-    store: Store[dict[str, EnergyState]]
-    states: dict[str, EnergyState]
+    store: Store[dict[str, HistoryState]]
+    states: dict[str, HistoryState]
     availability_store: Store[dict[str, bool]]
     require_all_sources: dict[str, bool]
     energy_recovery_callbacks: dict[str, Callable[[], bool]] = field(
@@ -60,8 +63,8 @@ class GroupStorage:
     energy_deviations: dict[str, float] = field(default_factory=dict)
 
     @callback
-    def async_update(self, group_id: str, state: EnergyState) -> None:
-        """Schedule a write of the current meter values and their group total."""
+    def async_update(self, group_id: str, state: HistoryState) -> None:
+        """Schedule a write of the history checkpoint and any live energy totals."""
         self.states[group_id] = state
         self.store.async_delay_save(self.states.copy, _SAVE_DELAY)
 
@@ -122,15 +125,16 @@ def energy_deviation_signal(group_id: str) -> str:
 
 def group_device_info(group: ConfigSubentry) -> DeviceInfo:
     """Identify the group device and link to its current members."""
+    model = "Electrical sum group"
+    if group.subentry_type == GROUP_DIFFERENCE:
+        model = "Electrical difference group"
+    elif group.subentry_type in CONTINUATIONS:
+        model = "Meter history continuation"
     return DeviceInfo(
         identifiers={(DOMAIN, group.subentry_id)},
         name=group.title,
         manufacturer=NAME,
-        model=(
-            "Electrical difference group"
-            if group.subentry_type == GROUP_DIFFERENCE
-            else "Electrical sum group"
-        ),
+        model=model,
         entry_type=DeviceEntryType.SERVICE,
         configuration_url=f"homeassistant://{MEMBERS_PANEL_PATH}/{group.subentry_id}",
     )
@@ -138,7 +142,7 @@ def group_device_info(group: ConfigSubentry) -> DeviceInfo:
 
 def _group_store(
     hass: HomeAssistant, entry: ConfigEntry
-) -> Store[dict[str, EnergyState]]:
+) -> Store[dict[str, HistoryState]]:
     """Open the storage file belonging to this integration entry."""
     return Store(hass, 1, f"{DOMAIN}.{entry.entry_id}", atomic_writes=True)
 
@@ -165,6 +169,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) -> 
     saved = await store.async_load() or {}
     saved_modes = await modes_store.async_load() or {}
     await async_restore_rebuild_configs(hass, entry, saved)
+    for group in entry.subentries.values():
+        if group.subentry_type in CONTINUATIONS:
+            # Repair incomplete lists as well as configurations predating the panel.
+            history = continuation_meters(hass, group.data, group.subentry_type)
+            if history == group.data.get(CONF_METER_HISTORY):
+                continue
+            hass.config_entries.async_update_subentry(
+                entry, group, data={**group.data, CONF_METER_HISTORY: history}
+            )
     states = {
         group_id: state
         for group_id, state in saved.items()
@@ -175,6 +188,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElectricGroupsEntry) -> 
             group_id, group.data.get(CONF_REQUIRE_ALL_SOURCES_DEFAULT, False)
         )
         for group_id, group in entry.subentries.items()
+        if group.subentry_type not in CONTINUATIONS
     }
     entry.runtime_data = GroupStorage(store, states, modes_store, modes)
     if states != saved:

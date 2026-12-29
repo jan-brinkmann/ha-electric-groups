@@ -34,6 +34,7 @@ from .const import (
     CONF_DEVICES,
     CONF_REQUIRE_ALL_ON,
     CONF_SOURCES,
+    CONTINUATIONS,
     DOMAIN,
     ENTITY_FIELDS,
     GROUP_SUM,
@@ -54,6 +55,8 @@ async def async_setup_entry(
     """Add an availability switch to each group and a control switch to sum groups."""
     _async_prepare_group_switches(hass, entry)
     for group in entry.subentries.values():
+        if group.subentry_type in CONTINUATIONS:
+            continue
         entities: list[SwitchEntity] = [
             RequireAllSourcesSwitch(group, entry.runtime_data)
         ]

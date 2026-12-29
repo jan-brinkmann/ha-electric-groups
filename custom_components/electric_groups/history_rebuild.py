@@ -1,7 +1,7 @@
-"""Persist confirmed history rebuild settings independently of config entries."""
+"""Track history imports and persist confirmed rebuild settings."""
 
 from asyncio import Lock
-from typing import Any
+from typing import Any, NotRequired, TypedDict
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
@@ -11,11 +11,17 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_HISTORY_REBUILD_ID, CONF_REBUILD_CONFIG_REVISION, DOMAIN
-from .energy import EnergyState
 
 type RebuildConfigs = dict[str, dict[str, Any]]
 
 _REBUILD_LOCK: HassKey[Lock] = HassKey(f"{DOMAIN}_history_rebuild_lock")
+
+
+class HistoryState(TypedDict):
+    """Track a completed import and the most recent meter change or rebuild."""
+
+    history_imported: bool
+    history_rebuild_id: NotRequired[str | None]
 
 
 @callback
@@ -38,13 +44,11 @@ async def async_save_rebuild_configs(
     await rebuild_store(hass, entry_id).async_save(configs)
     # Store can log a write failure without raising it. Read from a fresh instance.
     if await rebuild_store(hass, entry_id).async_load() != configs:
-        raise HomeAssistantError(
-            "The energy history rebuild configuration is not saved"
-        )
+        raise HomeAssistantError("The history rebuild configuration is not saved")
 
 
 async def async_restore_rebuild_configs(
-    hass: HomeAssistant, entry: ConfigEntry, states: dict[str, EnergyState]
+    hass: HomeAssistant, entry: ConfigEntry, states: dict[str, HistoryState]
 ) -> None:
     """Recover settings after interrupted config writes and migrate pending requests."""
     async with async_rebuild_lock(hass):

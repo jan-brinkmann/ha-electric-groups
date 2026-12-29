@@ -4,6 +4,7 @@ from asyncio import timeout
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
@@ -101,21 +102,32 @@ from custom_components.electric_groups.const import (
     ATTR_DEVICE_DETECTION_ISSUES,
     CONF_BASE_DEVICE,
     CONF_CONFIGURE_DEVICE_DETECTION,
+    CONF_CURRENT_DEVICE,
+    CONF_CURRENT_ENERGY_METER,
+    CONF_CURRENT_POWER_METER,
     CONF_DEVICES,
     CONF_ENERGY_ENTITIES,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
+    CONF_METER_HISTORY,
     CONF_NAME_PREFIXES,
     CONF_ON_OFF_ENTITIES,
     CONF_POWER_ENTITIES,
     CONF_POWER_THRESHOLDS,
+    CONF_PREVIOUS_DEVICE,
+    CONF_PREVIOUS_ENERGY_STATISTIC,
+    CONF_PREVIOUS_POWER_STATISTIC,
+    CONF_PREVIOUS_STATISTIC,
+    CONF_PREVIOUS_STATISTICS,
     CONF_REBUILD_HISTORY,
     CONF_REQUIRE_ALL_ON,
     CONF_SOURCES,
+    CONTINUATION,
     DOMAIN,
     GROUP_DIFFERENCE,
     GROUP_SUM,
     ISSUE_PENDING_ENERGY_REPORTS,
+    LEGACY_CONTINUATIONS,
     MEMBERS_PANEL_PATH,
 )
 from custom_components.electric_groups.energy import EnergyGap, EnergyState
@@ -126,6 +138,9 @@ from custom_components.electric_groups.statistics import (
     History,
     deviation_statistics_metadata,
     energy_statistics_metadata,
+    import_power_history,
+    power_statistics_metadata,
+    prepare_history,
     read_period_energy,
     rebuild_history,
     write_history,
@@ -1475,7 +1490,9 @@ async def test_group_members_page(
     assert panel.require_admin and panel.sidebar_title is None
     client = await hass_client()
     assert panel.config is not None
-    asset = await client.get(panel.config["_panel_custom"]["module_url"])
+    module_url = panel.config["_panel_custom"]["module_url"]
+    assert "?v=" in module_url
+    asset = await client.get(module_url)
     assert asset.status == 200
     assert "electric-groups-members-panel" in await asset.text()
     logo = await client.get("/electric_groups_static/group-symbols.png")
@@ -3379,6 +3396,1516 @@ async def test_difference_availability_switch(
     assert_unavailable(hass, power_id)
     set_power(hass, "sensor.main_power", 100)
     assert_value(hass, power_id, 65)
+
+
+async def test_continuation_device_and_members_page(
+    recorder_mock: Recorder, hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """Keep live displays on a separate device and link the actual history sensors."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=1)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata("sensor.retired_energy"),
+        [StatisticData(start=start, state=100, sum=20)],
+        Statistics,
+    )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.retired_power"),
+        [StatisticData(start=start, mean=50, min=20, max=60)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    meter = register_meter_device(hass, "Plug", "plug_energy", "plug_power")
+    set_energy(hass, "sensor.plug_energy", 100)
+    set_power(hass, "sensor.plug_power", 80)
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass,
+        entry,
+        CONTINUATION,
+        {
+            CONF_NAME: "Laundry",
+            CONF_PREVIOUS_ENERGY_STATISTIC: "sensor.retired_energy",
+            CONF_PREVIOUS_POWER_STATISTIC: "sensor.retired_power",
+            CONF_CURRENT_DEVICE: meter,
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group_id,) = entry.subentries
+    devices = dr.async_get(hass)
+    registry = er.async_get(hass)
+    device = devices.async_get_device_by_identifier((DOMAIN, group_id), entry.entry_id)
+    assert device is not None
+    assert device.entry_type == dr.DeviceEntryType.SERVICE
+    assert (
+        device.configuration_url == f"homeassistant://{MEMBERS_PANEL_PATH}/{group_id}"
+    )
+    assert device.name == "Laundry"
+    assert device.id != meter
+    displays = {}
+    for kind, value in (("energy", 20), ("power", 80)):
+        output = registry.async_get(f"sensor.laundry_{kind}")
+        assert output.device_id == meter
+        display = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{group_id}_{kind}_display"
+        )
+        displays[kind] = display
+        assert registry.async_get(display).device_id == device.id
+        assert_value(hass, display, value)
+        attributes = hass.states.get(display).attributes
+        assert "state_class" not in attributes
+        assert ATTR_DEVICE_CLASS not in attributes
+        status = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{group_id}_{kind}_source_status"
+        )
+        assert registry.async_get(status).device_id == device.id
+        assert hass.states.get(status).state == "complete"
+    ws = await hass_ws_client()
+    await ws.send_json_auto_id(
+        {"type": f"{DOMAIN}/members", "group_id": group_id, "subscribe": True}
+    )
+    assert (await ws.receive_json())["success"]
+    overview = (await ws.receive_json())["event"]
+    assert overview["group"] == {"id": device.id, "name": "Laundry"}
+    assert overview["continuation"]
+    assert overview["group_entities"] == {
+        "energy": "sensor.laundry_energy",
+        "power": "sensor.laundry_power",
+    }
+    assert overview["members"] == [{"id": meter, "name": "Plug"}]
+    (archive,) = overview["previous_meters"]
+    assert archive["device"] is None
+    assert [
+        (s["entity_id"], s["registered"], s["role"]) for s in archive["sensors"]
+    ] == [
+        ("sensor.retired_energy", False, "previous"),
+        ("sensor.retired_power", False, "previous"),
+    ]
+    assert [(s["entity_id"], s["role"]) for s in overview["sensors"]] == [
+        ("sensor.plug_energy", "current"),
+        ("sensor.plug_power", "current"),
+    ]
+    await ws.send_json_auto_id(
+        {
+            "type": f"{DOMAIN}/period_energy",
+            "group_id": group_id,
+            "entity_ids": ["sensor.laundry_energy", "sensor.plug_energy"],
+            "period": "last_24_hours",
+        }
+    )
+    assert (await ws.receive_json())["success"]
+    registry.async_update_entity("sensor.laundry_energy", new_entity_id="sensor.washer")
+    await hass.async_block_till_done()
+    async with timeout(5):
+        overview = (await ws.receive_json())["event"]
+    assert overview["group_entities"]["energy"] == "sensor.washer"
+    devices.async_update_device(device.id, name_by_user="Washer overview")
+    # Renaming the sensor also publishes status changes during its reload.
+    async with timeout(5):
+        while overview["group"]["name"] != "Washer overview":
+            overview = (await ws.receive_json())["event"]
+    set_energy(hass, "sensor.plug_energy", 103)
+    set_power(hass, "sensor.plug_power", STATE_UNAVAILABLE)
+    await hass.async_block_till_done()
+    assert_value(hass, displays["energy"], 23)
+    assert_unavailable(hass, displays["power"])
+    set_power(hass, "sensor.plug_power", 0)
+    await hass.async_block_till_done()
+    assert_value(hass, displays["power"], 0)
+    assert hass.config_entries.async_remove_subentry(entry, group_id)
+    await hass.async_block_till_done()
+    assert devices.async_get(device.id) is None
+    assert devices.async_get(meter) is not None
+    assert all(registry.async_get(display) is None for display in displays.values())
+
+
+async def test_continuation_keeps_original_meters_read_only(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    hass_ws_client: WebSocketGenerator,
+) -> None:
+    """Compare every source before and after import, replacement, and removal."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    ws = await hass_ws_client()
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start = now - timedelta(hours=1)
+    freezer.move_to(start)
+    await hass.async_start()
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    names = ("before", "current", "next_meter")
+    sources = [
+        f"sensor.{name}_{kind}" for name in names for kind in ("energy", "power")
+    ]
+    device_ids = [
+        register_meter_device(hass, name, f"{name}_energy", f"{name}_power")
+        for name in names
+    ]
+    freezer.move_to(start + timedelta(minutes=1))
+    for index, name in enumerate(names):
+        energy, power = f"sensor.{name}_energy", f"sensor.{name}_power"
+        set_energy(hass, energy, 10 + index)
+        set_power(hass, power, 10 + index)
+        for table in (Statistics, StatisticsShortTerm):
+            recorder_mock.async_import_statistics(
+                energy_statistics_metadata(energy),
+                [StatisticData(start=start, state=10 + index, sum=5 + index)],
+                table,
+            )
+            recorder_mock.async_import_statistics(
+                power_statistics_metadata(power),
+                [StatisticData(start=start, mean=10 + index, min=5, max=20)],
+                table,
+            )
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=1))
+    do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
+    entry = await create_integration(hass)
+
+    async def source_snapshot() -> tuple:
+        """Capture device ownership, registry entries, states and statistics."""
+        await async_wait_recording_done(hass)
+        history = await hass.async_add_executor_job(
+            get_significant_states, hass, start, now, sources
+        )
+        statistics = [
+            await hass.async_add_executor_job(
+                statistics_during_period,
+                hass,
+                start,
+                now,
+                set(sources),
+                period,
+                None,
+                {"state", "sum", "mean", "min", "max"},
+            )
+            for period in ("hour", "5minute")
+        ]
+        return (
+            [devices.async_get(device_id) for device_id in device_ids],
+            [registry.async_get(source) for source in sources],
+            [hass.states.get(source) for source in sources],
+            {key: [state.as_dict() for state in rows] for key, rows in history.items()},
+            statistics,
+        )
+
+    original = await source_snapshot()
+    result = await submit_group(
+        hass,
+        entry,
+        CONTINUATION,
+        {
+            CONF_NAME: "Before",
+            CONF_PREVIOUS_DEVICE: device_ids[0],
+            CONF_CURRENT_DEVICE: device_ids[1],
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result.get("errors")
+    (group,) = entry.subentries.values()
+    outputs = ("sensor.before_energy_2", "sensor.before_power_2")
+    for output in outputs:
+        assert registry.async_get(output).device_id == device_ids[1]
+    assert_value(hass, outputs[0], 11)
+    assert_value(hass, outputs[1], 11)
+    assert await source_snapshot() == original
+    command = {"type": f"{DOMAIN}/members", "group_id": group.subentry_id}
+    await ws.send_json_auto_id(command)
+    overview = (await ws.receive_json())["result"]
+    (old,) = overview["previous_meters"]
+    assert old["device"] == {"id": device_ids[0], "name": "before"}
+    assert [s["entity_id"] for s in old["sensors"]] == sources[:2]
+    assert all(s["registered"] for s in old["sensors"])
+
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, CONTINUATION),
+        context={"source": "reconfigure", "subentry_id": group.subentry_id},
+    )
+    result = await manager.async_configure(
+        form["flow_id"],
+        {
+            CONF_NAME: group.title,
+            CONF_CURRENT_ENERGY_METER: sources[4],
+            CONF_CURRENT_POWER_METER: sources[5],
+        },
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    for output in outputs:
+        assert registry.async_get(output).device_id == device_ids[2]
+    assert await source_snapshot() == original
+    await ws.send_json_auto_id(command)
+    overview = (await ws.receive_json())["result"]
+    assert overview["members"] == [{"id": device_ids[2], "name": "next_meter"}]
+    previous, first = overview["previous_meters"]
+    assert first == old
+    assert previous["device"] == {"id": device_ids[1], "name": "current"}
+    assert [s["entity_id"] for s in previous["sensors"]] == sources[2:4]
+    assert [s["entity_id"] for s in overview["sensors"]] == sources[4:]
+    assert hass.config_entries.async_remove_subentry(entry, group.subentry_id)
+    await hass.async_block_till_done()
+    assert all(registry.async_get(output) is None for output in outputs)
+    assert await source_snapshot() == original
+
+
+@pytest.mark.parametrize("old_config", ["original", "incomplete", "replaced"])
+async def test_existing_continuation_overview(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    old_config: str,
+) -> None:
+    """Recover old sources with or without a saved list and keep the import intact."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=1)
+    old = register_meter_device(hass, "Old plug", "old_energy", "old_power")
+    current = register_meter_device(hass, "Plug", "plug_energy", "plug_power")
+    set_energy(hass, "sensor.old_energy", 100)
+    set_power(hass, "sensor.old_power", 30)
+    set_energy(hass, "sensor.plug_energy", 20)
+    set_power(hass, "sensor.plug_power", 60)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata("sensor.old_energy"),
+        [StatisticData(start=start, state=100, sum=20)],
+        Statistics,
+    )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.old_power"),
+        [StatisticData(start=start, mean=30, min=20, max=40)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    registry = er.async_get(hass)
+    group = ConfigSubentry(
+        subentry_type=CONTINUATION,
+        title="Laundry",
+        unique_id=None,
+        data=MappingProxyType(
+            {
+                CONF_NAME: "Laundry",
+                CONF_IMPORT_HISTORY: True,
+                CONF_PREVIOUS_STATISTICS: {
+                    "energy": "sensor.old_energy",
+                    "power": "sensor.old_power",
+                },
+                CONF_SOURCES: {
+                    "energy": {registry.async_get("sensor.plug_energy").id: 1},
+                    "power": {registry.async_get("sensor.plug_power").id: 1},
+                },
+            }
+        ),
+    )
+    hass.config_entries.async_add_subentry(entry, group)
+    await hass.async_block_till_done()
+    assert_value(hass, "sensor.laundry_energy", 20)
+    set_energy(hass, "sensor.plug_energy", 22)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client()
+    command = {"type": f"{DOMAIN}/members", "group_id": group.subentry_id}
+    if old_config != "original":
+        saved = dict(group.data)
+        history = saved.pop(CONF_METER_HISTORY)
+        if old_config == "incomplete":
+            saved[CONF_METER_HISTORY] = {
+                kind: meters[-1:] for kind, meters in history.items()
+            }
+        else:
+            saved[CONF_PREVIOUS_STATISTICS] = {}
+        hass.config_entries.async_update_subentry(entry, group, data=saved)
+        await hass.async_block_till_done()
+    if old_config == "replaced":
+        await ws.send_json_auto_id(command)
+        assert (await ws.receive_json())["result"]["previous_meters"] == []
+        manager = hass.config_entries.subentries
+        form = await manager.async_init(
+            (entry.entry_id, CONTINUATION),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        assert CONF_PREVIOUS_DEVICE in form["data_schema"].schema
+        result = await manager.async_configure(
+            form["flow_id"],
+            {
+                CONF_NAME: "Laundry",
+                CONF_PREVIOUS_DEVICE: old,
+                CONF_CURRENT_ENERGY_METER: "sensor.plug_energy",
+                CONF_CURRENT_POWER_METER: "sensor.plug_power",
+            },
+        )
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        assert group.data[CONF_PREVIOUS_STATISTICS] == {}
+        assert CONF_HISTORY_REBUILD_ID not in group.data
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await ws.send_json_auto_id(command)
+    overview = (await ws.receive_json())["result"]
+    assert overview["members"] == [{"id": current, "name": "Plug"}]
+    (previous,) = overview["previous_meters"]
+    assert previous["device"] == {"id": old, "name": "Old plug"}
+    assert [s["entity_id"] for s in previous["sensors"]] == [
+        "sensor.old_energy",
+        "sensor.old_power",
+    ]
+    assert_value(hass, "sensor.laundry_energy", 22)
+    assert_value(hass, "sensor.laundry_power", 60)
+    set_energy(hass, "sensor.old_energy", 140)
+    assert_value(hass, "sensor.laundry_energy", 22)
+    set_energy(hass, "sensor.plug_energy", 23)
+    assert_value(hass, "sensor.laundry_energy", 23)
+
+
+async def test_continuation_previous_meter_removed(
+    recorder_mock: Recorder, hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """Keep archived sensor details and drop obsolete links on a live overview."""
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.config.components.add("frontend")
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=2)
+    old = register_meter_device(hass, "First plug", "old_energy")
+    current = register_meter_device(hass, "New plug", "new_energy")
+    set_energy(hass, "sensor.old_energy", 100)
+    set_energy(hass, "sensor.new_energy", 20)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata("sensor.old_energy"),
+        [
+            StatisticData(start=start, state=95, sum=15),
+            StatisticData(start=start + timedelta(hours=1), state=100, sum=20),
+        ],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass,
+        entry,
+        CONTINUATION,
+        {CONF_NAME: "Laundry", CONF_PREVIOUS_DEVICE: old, CONF_CURRENT_DEVICE: current},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group_id,) = entry.subentries
+    ws = await hass_ws_client()
+    command = {"type": f"{DOMAIN}/members", "group_id": group_id}
+    await ws.send_json_auto_id(command | {"subscribe": True})
+    assert (await ws.receive_json())["success"]
+    overview = (await ws.receive_json())["event"]
+    assert overview["previous_meters"][0]["device"] == {"id": old, "name": "First plug"}
+    registry = er.async_get(hass)
+    registry.async_remove("sensor.old_energy")
+    dr.async_get(hass).async_remove_device(old)
+    await hass.async_block_till_done()
+    async with timeout(5):
+        while overview["previous_meters"][0]["device"]["id"] is not None:
+            overview = (await ws.receive_json())["event"]
+    (archived,) = overview["previous_meters"]
+    assert archived["device"] == {"id": None, "name": "First plug"}
+    assert not archived["sensors"][0]["registered"]
+    assert archived["sensors"][0]["entity_id"] == "sensor.old_energy"
+    assert_value(hass, "sensor.laundry_energy", 20)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    await ws.send_json_auto_id(command)
+    async with timeout(5):
+        response = await ws.receive_json()
+        while response["type"] == "event":
+            response = await ws.receive_json()
+    assert response["result"]["previous_meters"] == [archived]
+    await ws.send_json_auto_id(
+        {
+            "type": f"{DOMAIN}/period_energy",
+            "group_id": group_id,
+            "entity_ids": ["sensor.old_energy"],
+            "period": "last_24_hours",
+        }
+    )
+    assert (await ws.receive_json())["result"] == {"sensor.old_energy": 5}
+
+
+@pytest.mark.parametrize(
+    ("paired", "interrupt"),
+    [(False, None), (True, None), (True, "before_commit"), (True, "after_commit")],
+)
+async def test_rebuild_continuation_energy_history(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    paired: bool,
+    interrupt: str | None,
+) -> None:
+    """Rebuild from the original sums and retain only the current live baseline."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start = now - timedelta(hours=3)
+    stale = start - timedelta(hours=1)
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
+    old, first, second = "sensor.retired", "sensor.first", "sensor.second"
+    target, power = "sensor.laundry_energy", "sensor.laundry_power"
+    register_meter_device(hass, "First", "first", "first_power")
+    set_energy(hass, first, 101)
+    set_power(hass, "sensor.first_power", 80)
+    for source, offset, state, total in (
+        (old, 0, None, 20),
+        (first, 1, 100, 3),
+        (second, 2, 40, 5),
+    ):
+        for table in (Statistics, StatisticsShortTerm):
+            interval = start + timedelta(hours=offset)
+            if table is StatisticsShortTerm:
+                interval += timedelta(minutes=55)
+            recorder_mock.async_import_statistics(
+                energy_statistics_metadata(source),
+                [StatisticData(start=interval, state=state, sum=total)],
+                table,
+            )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.retired_power"),
+        [StatisticData(start=start, mean=50, min=20, max=60)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    current = {CONF_NAME: "Laundry", CONF_CURRENT_ENERGY_METER: first}
+    selection = current | {CONF_PREVIOUS_ENERGY_STATISTIC: old}
+    if paired:
+        selection.update(
+            {
+                CONF_PREVIOUS_POWER_STATISTIC: "sensor.retired_power",
+                CONF_CURRENT_POWER_METER: "sensor.first_power",
+            }
+        )
+    result = await submit_group(hass, entry, CONTINUATION, selection)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    manager = hass.config_entries.subentries
+    assert_value(hass, target, 24)
+    if paired:
+        register_meter_device(hass, "Second", "second", "second_power")
+        set_energy(hass, second, 42)
+        set_power(hass, "sensor.second_power", 65)
+        current.update(
+            {
+                CONF_CURRENT_ENERGY_METER: second,
+                CONF_CURRENT_POWER_METER: "sensor.second_power",
+            }
+        )
+        form = await manager.async_init(
+            (entry.entry_id, CONTINUATION),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        result = await manager.async_configure(form["flow_id"], current)
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        er.async_get(hass).async_remove(first)
+        await hass.async_block_till_done()
+        assert_value(hass, power, 65)
+    for table in (Statistics, StatisticsShortTerm):
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata(target),
+            [StatisticData(start=stale, state=99, sum=99)],
+            table,
+        )
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=2))
+    original = group.data
+    original_value = hass.states.get(target).state
+    tracked = {target, old, first, second, power}
+
+    async def statistics(period: str) -> dict:
+        """Read all the original meters, the continued energy and the power series."""
+        return await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            stale,
+            None,
+            tracked,
+            period,
+            None,
+            {"sum", "state", "mean", "min", "max"},
+        )
+
+    before = {period: await statistics(period) for period in ("hour", "5minute")}
+    flow_id = await start_history_rebuild(hass, entry, group, current)
+    declined = await manager.async_configure(flow_id, {"confirm_rebuild": False})
+    assert declined["errors"] == {"base": "confirm_history_rebuild"}
+    assert group.data is original
+    assert hass.states.get(target).state == original_value
+    assert await statistics("hour") == before["hour"]
+
+    def interrupt_write(recorder: Recorder, *args, **kwargs) -> None:
+        """Simulate a failed transaction or a restart after its commit."""
+        if interrupt == "before_commit":
+            with patch.object(
+                StatisticsShortTerm, "from_stats", side_effect=SQLAlchemyError
+            ):
+                write_history(recorder, *args, **kwargs)
+        else:
+            write_history(recorder, *args, **kwargs)
+            raise HomeAssistantError("Interrupted after the energy rebuild")
+
+    with patch.object(
+        sensor, "write_history", interrupt_write if interrupt else write_history
+    ):
+        result = await manager.async_configure(flow_id, {"confirm_rebuild": True})
+        assert result["reason"] == "history_rebuild_scheduled"
+        await hass.async_block_till_done()
+    if paired:
+        assert_value(hass, power, 65)
+    if interrupt:
+        assert_unavailable(hass, target)
+        if interrupt == "before_commit":
+            assert await statistics("hour") == before["hour"]
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    expected = [20, 23, 28] if paired else [20, 23]
+    for period in ("hour", "5minute"):
+        rows = await statistics(period)
+        rebuilt = rows.pop(target)
+        sums = [row["sum"] for row in rebuilt]
+        assert sums == (expected if period == "hour" else [*expected, expected[-1]])
+        starts = [row["start"] for row in rebuilt]
+        assert starts == sorted(set(starts))
+        assert rows == {
+            key: values for key, values in before[period].items() if key != target
+        }
+    states = await hass.async_add_executor_job(
+        get_significant_states, hass, stale, now, [target]
+    )
+    assert [float(state.state) for state in states[target]] == expected
+    live = 30 if paired else 24
+    assert_value(hass, target, live)
+    set_energy(hass, old, 400)
+    if paired:
+        set_energy(hass, first, 500)
+    assert_value(hass, target, live)
+    set_energy(hass, second if paired else first, 43 if paired else 102)
+    assert_value(hass, target, live + 1)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert_value(hass, target, live + 1)
+    if paired:
+        assert_value(hass, power, 65)
+
+
+async def test_continuation_rejects_source_as_output(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Reject collisions even on retry or when a replacement can rewrite history."""
+    await hass.async_start()
+    source = "sensor.meter"
+    for previous, current, replacement in [
+        (source, "sensor.other", False),
+        (None, source, True),
+    ]:
+        with pytest.raises(HomeAssistantError, match="source and an output"):
+            await hass.async_add_executor_job(
+                partial(
+                    prepare_history,
+                    recorder_mock,
+                    source,
+                    {"current": current},
+                    {"current": 1},
+                    None,
+                    previous_statistic=previous,
+                    replacement=replacement,
+                )
+            )
+        with pytest.raises(HomeAssistantError, match="distinct sources"):
+            await hass.async_add_executor_job(
+                partial(
+                    import_power_history,
+                    recorder_mock,
+                    source,
+                    previous,
+                    current,
+                    retry=True,
+                    replacement=replacement,
+                )
+            )
+
+
+@pytest.mark.parametrize("interrupt", [None, "before_commit", "after_commit"])
+async def test_power_continuation_across_replacements(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    interrupt: str | None,
+) -> None:
+    """Preserve archived power, prefer the new meter, and reuse the sensor ID."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    start = now - timedelta(hours=2)
+    old, meter, target = "sensor.old_power", "sensor.plug_power", "sensor.laundry_power"
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    old_device = register_meter_device(hass, "Old", "old_power")
+    current_device = register_meter_device(hass, "Plug", "plug_power", "plug_energy")
+    register_control(hass, current_device, "switch.plug")
+    freezer.move_to(start + timedelta(minutes=1))
+    await hass.async_start()
+    freezer.move_to(start + timedelta(minutes=2))
+    set_power(hass, old, 0.12, UnitOfPower.KILO_WATT)
+    await async_wait_recording_done(hass)
+    freezer.move_to(start + timedelta(hours=1, minutes=1))
+    set_power(hass, old, 0.18, UnitOfPower.KILO_WATT)
+    await async_wait_recording_done(hass)
+    freezer.move_to(start + timedelta(hours=1, minutes=2))
+    set_power(hass, meter, 25)
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=1))
+    do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+
+    for source, offset, mean in [
+        (old, 0, 0.12),
+        (old, 1, 0.18),
+        (meter, 1, 25),
+    ]:
+        metadata = power_statistics_metadata(source)
+        if source == old:
+            metadata["unit_of_measurement"] = UnitOfPower.KILO_WATT
+        point = StatisticData(
+            start=start + timedelta(hours=offset),
+            mean=mean,
+            min=mean / 2,
+            max=mean * 2,
+        )
+        for table in (Statistics, StatisticsShortTerm):
+            recorder_mock.async_import_statistics(metadata, [point], table)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata("sensor.old_energy"),
+        [StatisticData(start=start, state=20, sum=10)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    registry.async_remove(old)
+    devices.async_remove_device(old_device)
+    hass.states.async_remove(old)
+    set_power(hass, meter, 0.2, UnitOfPower.KILO_WATT)
+    set_energy(hass, "sensor.plug_energy", 50)
+    entry = await create_integration(hass)
+
+    def interrupt_import(recorder: Recorder, *args, **kwargs) -> None:
+        """Interrupt the shared transaction before or after its commit."""
+        if interrupt == "after_commit":
+            write_history(recorder, *args, **kwargs)
+        else:
+            insert = Statistics.from_stats
+
+            def fail_power(metadata_id: int, row: StatisticData) -> Statistics:
+                """Fail while adding watts after the energy series was staged."""
+                if "mean" in row:
+                    raise SQLAlchemyError("Interrupted power import")
+                return insert(metadata_id, row)
+
+            with patch.object(Statistics, "from_stats", side_effect=fail_power):
+                write_history(recorder, *args, **kwargs)
+        raise HomeAssistantError("Interrupted power import")
+
+    with patch.object(
+        sensor,
+        "write_history",
+        interrupt_import if interrupt else write_history,
+    ):
+        result = await submit_group(
+            hass,
+            entry,
+            CONTINUATION,
+            {
+                CONF_NAME: "Laundry",
+                CONF_PREVIOUS_ENERGY_STATISTIC: "sensor.old_energy",
+                CONF_PREVIOUS_POWER_STATISTIC: old,
+                CONF_CURRENT_ENERGY_METER: "sensor.plug_energy",
+                CONF_CURRENT_POWER_METER: meter,
+            },
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    if interrupt:
+        assert_unavailable(hass, target)
+        assert_unavailable(hass, "sensor.laundry_energy")
+        if interrupt == "before_commit":
+            rows = await hass.async_add_executor_job(
+                statistics_during_period,
+                hass,
+                start,
+                now,
+                {target, "sensor.laundry_energy"},
+                "hour",
+                None,
+                {"mean", "sum"},
+            )
+            assert not rows
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    (group,) = entry.subentries.values()
+    assert registry.async_get(target).device_id == current_device
+    (overview,) = dr.async_entries_for_config_entry(devices, entry.entry_id)
+    assert overview.identifiers == {(DOMAIN, group.subentry_id)}
+    assert_value(hass, target, 200)
+    assert_value(hass, "sensor.laundry_energy", 10)
+    state = hass.states.get(target)
+    assert state.attributes[ATTR_DEVICE_CLASS] == SensorDeviceClass.POWER
+    assert state.attributes[ATTR_UNIT_OF_MEASUREMENT] == UnitOfPower.WATT
+    assert state.attributes["state_class"] == SensorStateClass.MEASUREMENT
+    set_power(hass, old, 500)
+    assert_value(hass, target, 200)
+    set_power(hass, meter, STATE_UNAVAILABLE)
+    assert_unavailable(hass, target)
+    set_power(hass, meter, 0)
+    assert_value(hass, target, 0)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get(target).device_id == current_device
+    set_power(hass, meter, 300)
+    assert_value(hass, target, 300)
+    await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Room", CONF_DEVICES: [current_device]}
+    )
+    assert_value(hass, "sensor.room_power", 300)
+
+    registry.async_remove(meter)
+    registry.async_remove("sensor.plug_energy")
+    devices.async_remove_device(current_device)
+    await hass.async_block_till_done()
+    assert registry.async_get(target).device_id is None
+    assert_unavailable(hass, target)
+    third_device = register_meter_device(hass, "Third", "third_power", "third_energy")
+    set_power(hass, "sensor.third_power", 80)
+    set_energy(hass, "sensor.third_energy", 70)
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, CONTINUATION),
+        context={"source": "reconfigure", "subentry_id": group.subentry_id},
+    )
+    result = await manager.async_configure(
+        form["flow_id"],
+        {
+            CONF_NAME: group.title,
+            CONF_CURRENT_ENERGY_METER: "sensor.third_energy",
+            CONF_CURRENT_POWER_METER: "sensor.third_power",
+        },
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert registry.async_get(target).device_id == third_device
+    assert_value(hass, target, 80)
+    assert_value(hass, "sensor.laundry_energy", 10)
+    assert registry.async_get("sensor.laundry_energy").device_id == third_device
+    await async_wait_recording_done(hass)
+    for period in ("hour", "5minute"):
+        rows = await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start,
+            now - timedelta(minutes=5),
+            {target},
+            period,
+            None,
+            {"mean", "min", "max", "sum"},
+        )
+        assert [(row["mean"], row["min"], row["max"]) for row in rows[target]] == [
+            (120, 60, 240),
+            (25, 12.5, 50),
+        ]
+        assert all(row.get("sum") is None for row in rows[target])
+    states = await hass.async_add_executor_job(
+        get_significant_states, hass, start, now, [target]
+    )
+    assert [float(state.state) for state in states[target]] == [120, 180, 25]
+    assert all(
+        state.attributes[ATTR_DEVICE_CLASS] == SensorDeviceClass.POWER
+        for state in states[target]
+    )
+    freezer.move_to(now + timedelta(minutes=6))
+    do_adhoc_statistics(hass, start=now)
+    await async_wait_recording_done(hass)
+    rows = await hass.async_add_executor_job(
+        statistics_during_period, hass, now, None, {target}, "5minute", None, {"max"}
+    )
+    assert rows[target][-1]["max"] == 80
+
+
+async def test_continuation_dialog(
+    recorder_mock: Recorder, hass: HomeAssistant, hass_client: ClientSessionGenerator
+) -> None:
+    """Open the continuation through the same HTTP endpoint as the frontend."""
+    assert await async_setup_component(hass, "config", {})
+    entry = await create_integration(hass)
+    client = await hass_client()
+    url = "/api/config/config_entries/subentries/flow"
+    response = await client.post(url, json={"handler": [entry.entry_id, CONTINUATION]})
+    assert response.status == 200, await response.text()
+    step = await response.json()
+    assert step["type"] == "form"
+    assert step["step_id"] == "user"
+    assert [field["name"] for field in step["data_schema"]] == [
+        CONF_NAME,
+        CONF_PREVIOUS_DEVICE,
+        CONF_CURRENT_DEVICE,
+        CONF_PREVIOUS_ENERGY_STATISTIC,
+        CONF_PREVIOUS_POWER_STATISTIC,
+        CONF_CURRENT_ENERGY_METER,
+        CONF_CURRENT_POWER_METER,
+    ]
+    assert [field["name"] for field in step["data_schema"] if field["required"]] == [
+        CONF_NAME
+    ]
+    for field in step["data_schema"][1:3]:
+        assert "device" in field["selector"]
+    # Home Assistant's form initializer requires an explicit value for statistics.
+    for field in step["data_schema"][3:5]:
+        assert "statistic" in field["selector"]
+        assert field["description"]["suggested_value"] == ""
+    await client.delete(f"{url}/{step['flow_id']}")
+
+
+@pytest.mark.parametrize("kind", [SensorDeviceClass.ENERGY, SensorDeviceClass.POWER])
+@pytest.mark.parametrize("extra", [None, "old", "new", "removed"])
+async def test_single_measurement_continuation(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    kind: SensorDeviceClass,
+    extra: str | None,
+) -> None:
+    """Continue just the shared measurement and retain its ID on another change."""
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=1)
+    energy = kind == SensorDeviceClass.ENERGY
+    other = SensorDeviceClass.POWER if energy else SensorDeviceClass.ENERGY
+    selection = {CONF_NAME: "Laundry"}
+    for name in ("old", "new", "next"):
+        if name == "old" and extra == "removed":
+            continue
+        sensors = [f"{name}_{kind}"]
+        if name == extra:
+            sensors.append(f"{name}_{other}")
+        device_id = register_meter_device(hass, name, *sensors)
+        for object_id in sensors:
+            if object_id.endswith("_energy"):
+                set_energy(hass, f"sensor.{object_id}", 100)
+            else:
+                set_power(hass, f"sensor.{object_id}", 80)
+        if name == "old":
+            selection[CONF_PREVIOUS_DEVICE] = device_id
+        elif name == "new":
+            selection[CONF_CURRENT_DEVICE] = device_id
+        else:
+            next_device = device_id
+    old = f"sensor.old_{kind}"
+    if extra == "removed":
+        field = (
+            CONF_PREVIOUS_ENERGY_STATISTIC if energy else CONF_PREVIOUS_POWER_STATISTIC
+        )
+        selection[field] = old
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(old) if energy else power_statistics_metadata(old),
+        [
+            StatisticData(start=start, state=100, sum=20)
+            if energy
+            else StatisticData(start=start, mean=50, min=20, max=60)
+        ],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    result = await submit_group(hass, entry, CONTINUATION, selection)
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    (group,) = entry.subentries.values()
+    registry = er.async_get(hass)
+    target = f"sensor.laundry_{kind}"
+    original = registry.async_get(target)
+    assert original.device_id == selection[CONF_CURRENT_DEVICE]
+    assert registry.async_get(f"sensor.laundry_{other}") is None
+    assert group.data[CONF_SOURCES][other] == {}
+    assert_value(hass, target, 20 if energy else 80)
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, group.subentry_id), entry.entry_id
+    )
+    assert device is not None
+    assert {
+        item.unique_id for item in er.async_entries_for_device(registry, device.id)
+    } == {
+        f"{group.subentry_id}_{kind}_display",
+        f"{group.subentry_id}_{kind}_source_status",
+    }
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    if energy:
+        set_energy(hass, "sensor.new_energy", 102)
+        assert_value(hass, target, 22)
+    else:
+        set_power(hass, "sensor.new_power", 65)
+        assert_value(hass, target, 65)
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, CONTINUATION),
+        context={"source": "reconfigure", "subentry_id": group.subentry_id},
+    )
+    assert (CONF_REBUILD_HISTORY in form["data_schema"].schema) == energy
+    field = CONF_CURRENT_ENERGY_METER if energy else CONF_CURRENT_POWER_METER
+    result = await manager.async_configure(
+        form["flow_id"], {CONF_NAME: "Laundry", field: f"sensor.next_{kind}"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert registry.async_get(target).id == original.id
+    assert registry.async_get(target).device_id == next_device
+    assert_value(hass, target, 22 if energy else 80)
+    display = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{group.subentry_id}_{kind}_display"
+    )
+    assert registry.async_get(display).device_id == device.id
+    assert_value(hass, display, 22 if energy else 80)
+    await async_wait_recording_done(hass)
+    rows = await hass.async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        None,
+        {target},
+        "hour",
+        None,
+        {"sum", "mean"},
+    )
+    assert rows[target][0]["sum" if energy else "mean"] == (20 if energy else 50)
+    if energy and extra is None:
+        # The intermediate meter never had statistics. Its live consumption
+        # cannot safely be discarded by rebuilding from the other sources.
+        original_data = group.data
+        form = await manager.async_init(
+            (entry.entry_id, CONTINUATION),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        result = await manager.async_configure(
+            form["flow_id"],
+            {
+                CONF_NAME: "Laundry",
+                CONF_CURRENT_ENERGY_METER: "sensor.next_energy",
+                CONF_REBUILD_HISTORY: True,
+            },
+        )
+        assert result["errors"] == {CONF_REBUILD_HISTORY: "rebuild_missing_statistics"}
+        assert group.data is original_data
+        assert_value(hass, target, 22)
+
+
+async def test_continuation_device_selection(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Require a common measurement and explicit choices for ambiguous channels."""
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=1)
+    old = register_meter_device(hass, "Old", "old_total", "old_channel")
+    new = register_meter_device(hass, "New", "new_total", "new_channel")
+    other = register_meter_device(hass, "Other", "other_power")
+    set_power(hass, "sensor.other_power", 50)
+    for entity_id in (
+        "sensor.old_total",
+        "sensor.old_channel",
+        "sensor.new_total",
+        "sensor.new_channel",
+    ):
+        set_energy(hass, entity_id, 100)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata("sensor.old_total"),
+        [StatisticData(start=start, state=100, sum=20)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    data = {CONF_NAME: "Laundry", CONF_PREVIOUS_DEVICE: old, CONF_CURRENT_DEVICE: new}
+    result = await submit_group(
+        hass, entry, CONTINUATION, data | {CONF_CURRENT_DEVICE: other}
+    )
+    assert result["errors"] == {"base": "no_matching_meters"}
+    result = await submit_group(hass, entry, CONTINUATION, data)
+    assert result["errors"] == {
+        CONF_PREVIOUS_ENERGY_STATISTIC: "multiple_meters",
+        CONF_CURRENT_ENERGY_METER: "multiple_meters",
+    }
+    selectors = {
+        field.schema: selector
+        for field, selector in result["data_schema"].schema.items()
+    }
+    assert selectors[CONF_PREVIOUS_ENERGY_STATISTIC].config["include_entities"] == [
+        "sensor.old_channel",
+        "sensor.old_total",
+    ]
+    assert selectors[CONF_CURRENT_ENERGY_METER].config["include_entities"] == [
+        "sensor.new_channel",
+        "sensor.new_total",
+    ]
+    manager = hass.config_entries.subentries
+    assert not entry.subentries
+    data[CONF_CURRENT_ENERGY_METER] = "sensor.new_total"
+    data[CONF_PREVIOUS_ENERGY_STATISTIC] = "sensor.old_total"
+    result = await manager.async_configure(result["flow_id"], data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    set_energy(hass, "sensor.new_channel", 120)
+    assert_value(hass, "sensor.laundry_energy", 20)
+    set_energy(hass, "sensor.new_total", 102)
+    assert_value(hass, "sensor.laundry_energy", 22)
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+async def test_continuation_validates_pair(
+    recorder_mock: Recorder, hass: HomeAssistant, rebuild: bool
+) -> None:
+    """Validate sources and optionally rebuild energy while switching power."""
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=1)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata("sensor.energy"),
+        [StatisticData(start=start, state=900, sum=30)],
+        Statistics,
+    )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.retired"),
+        [StatisticData(start=start, min=20, max=40, mean=30)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    register_meter_device(hass, "Plug", "meter", "live_energy", "other_channel")
+    set_power(hass, "sensor.meter", 70)
+    set_power(hass, "sensor.other_channel", 45)
+    set_power(hass, "sensor.unlinked", 60)
+    register_meter_device(hass, "Other", "other_power")
+    set_power(hass, "sensor.other_power", 30)
+    set_energy(hass, "sensor.live_energy", 900)
+    entry = await create_integration(hass)
+    assert set(entry.supported_subentry_types) == {
+        GROUP_SUM,
+        GROUP_DIFFERENCE,
+        CONTINUATION,
+    }
+    data = {
+        CONF_NAME: "Load",
+        CONF_PREVIOUS_ENERGY_STATISTIC: "sensor.energy",
+        CONF_PREVIOUS_POWER_STATISTIC: "sensor.retired",
+        CONF_CURRENT_ENERGY_METER: "sensor.live_energy",
+        CONF_CURRENT_POWER_METER: "sensor.meter",
+    }
+    for changes, error in [
+        ({CONF_PREVIOUS_POWER_STATISTIC: "sensor.energy"}, "invalid_statistic"),
+        ({CONF_PREVIOUS_POWER_STATISTIC: "sensor.meter"}, "same_meter"),
+        ({CONF_CURRENT_POWER_METER: "sensor.energy"}, "invalid_meter"),
+        ({CONF_CURRENT_POWER_METER: "sensor.unlinked"}, "invalid_meter"),
+    ]:
+        result = await submit_group(hass, entry, CONTINUATION, data | changes)
+        assert result["errors"] == {next(iter(changes)): error}
+    result = await submit_group(
+        hass,
+        entry,
+        CONTINUATION,
+        data | {CONF_CURRENT_POWER_METER: "sensor.other_power"},
+    )
+    assert result["errors"] == {"base": "different_devices"}
+    assert not entry.subentries
+    result = await submit_group(hass, entry, CONTINUATION, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert_value(hass, "sensor.load_power", 70)
+    assert_value(hass, "sensor.load_energy", 30)
+    (group,) = entry.subentries.values()
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, CONTINUATION),
+        context={"source": "reconfigure", "subentry_id": group.subentry_id},
+    )
+    result = await manager.async_configure(
+        form["flow_id"],
+        {
+            CONF_NAME: group.title,
+            CONF_CURRENT_ENERGY_METER: "sensor.live_energy",
+            CONF_CURRENT_POWER_METER: "sensor.load_power",
+        },
+    )
+    assert result["errors"] == {"base": "cyclic_group"}
+    set_energy(hass, "sensor.live_energy", 902)
+    result = await manager.async_configure(
+        form["flow_id"],
+        {
+            CONF_NAME: group.title,
+            CONF_CURRENT_ENERGY_METER: "sensor.live_energy",
+            CONF_CURRENT_POWER_METER: "sensor.other_channel",
+            CONF_REBUILD_HISTORY: rebuild,
+        },
+    )
+    if rebuild:
+        assert result["step_id"] == "confirm_rebuild"
+        result = await manager.async_configure(
+            form["flow_id"], {"confirm_rebuild": True}
+        )
+        assert result["reason"] == "history_rebuild_scheduled"
+    else:
+        assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert_value(hass, "sensor.load_power", 45)
+    baseline = 30 if rebuild else 32
+    assert_value(hass, "sensor.load_energy", baseline)
+    set_energy(hass, "sensor.live_energy", 903)
+    assert_value(hass, "sensor.load_energy", baseline + 1)
+
+
+@pytest.mark.parametrize("legacy_type", LEGACY_CONTINUATIONS)
+async def test_legacy_continuation_adds_missing_measurement(
+    recorder_mock: Recorder, hass: HomeAssistant, legacy_type: str
+) -> None:
+    """Keep the original sensor and import only the missing measurement on edit."""
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=1)
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata("sensor.old_energy"),
+        [StatisticData(start=start, state=900, sum=20)],
+        Statistics,
+    )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.old_power"),
+        [StatisticData(start=start, mean=50, min=20, max=60)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    device = register_meter_device(hass, "Plug", "plug_energy", "plug_power")
+    set_energy(hass, "sensor.plug_energy", 150)
+    set_power(hass, "sensor.plug_power", 80)
+    entry = await create_integration(hass)
+    registry = er.async_get(hass)
+    kind = LEGACY_CONTINUATIONS[legacy_type]
+    ref = registry.async_get(f"sensor.plug_{kind}").id
+    group = ConfigSubentry(
+        subentry_type=legacy_type,
+        title="Laundry",
+        unique_id=None,
+        data=MappingProxyType(
+            {
+                CONF_NAME: "Laundry",
+                CONF_IMPORT_HISTORY: True,
+                CONF_PREVIOUS_STATISTIC: f"sensor.old_{kind}",
+                CONF_SOURCES: {
+                    measurement: {ref: 1} if measurement == kind else {}
+                    for measurement in (
+                        SensorDeviceClass.ENERGY,
+                        SensorDeviceClass.POWER,
+                    )
+                },
+            }
+        ),
+    )
+    hass.config_entries.async_add_subentry(entry, group)
+    await hass.async_block_till_done()
+    original = registry.async_get("sensor.laundry")
+    assert original.device_id == device
+    set_energy(hass, "sensor.plug_energy", 152)
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, legacy_type),
+        context={"source": "reconfigure", "subentry_id": group.subentry_id},
+    )
+    missing = (
+        {CONF_PREVIOUS_POWER_STATISTIC: "sensor.old_power"}
+        if kind == SensorDeviceClass.ENERGY
+        else {CONF_PREVIOUS_ENERGY_STATISTIC: "sensor.old_energy"}
+    )
+    result = await manager.async_configure(
+        form["flow_id"],
+        {
+            CONF_NAME: "Laundry",
+            CONF_CURRENT_ENERGY_METER: "sensor.plug_energy",
+            CONF_CURRENT_POWER_METER: "sensor.plug_power",
+            **missing,
+        },
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert registry.async_get("sensor.laundry").id == original.id
+    energy = (
+        "sensor.laundry"
+        if kind == SensorDeviceClass.ENERGY
+        else "sensor.laundry_energy"
+    )
+    power = (
+        "sensor.laundry" if kind == SensorDeviceClass.POWER else "sensor.laundry_power"
+    )
+    assert_value(hass, energy, 22 if kind == SensorDeviceClass.ENERGY else 20)
+    assert_value(hass, power, 80)
+    assert (
+        registry.async_get(energy).device_id
+        == registry.async_get(power).device_id
+        == device
+    )
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    set_energy(hass, "sensor.plug_energy", 153)
+    assert_value(hass, energy, 23 if kind == SensorDeviceClass.ENERGY else 21)
+
+
+@pytest.mark.parametrize("interrupt", [None, "before_commit", "after_commit"])
+async def test_energy_continuation_across_replacements(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    interrupt: str | None,
+) -> None:
+    """Keep archived consumption and the same sensor across deleted devices."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) + timedelta(
+        hours=1
+    )
+    start = now - timedelta(hours=2)
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
+    await async_wait_recording_done(hass)
+    first, second, third = "sensor.old", "sensor.second", "sensor.third"
+    target = "sensor.washing_machine_energy"
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    old_device = register_meter_device(hass, "Old", "old")
+    second_device = register_meter_device(hass, "Second", "second", "second_power")
+    register_control(hass, second_device, "switch.second")
+    third_device = register_meter_device(hass, "Third", "third", "third_power")
+    for entity_id, hour, value, total in [
+        (first, 0, None, 12000),
+        (second, 1, 20000, 3000),
+        (third, 1, 40000, 5000),
+    ]:
+        metadata = energy_statistics_metadata(entity_id)
+        metadata["unit_of_measurement"] = UnitOfEnergy.WATT_HOUR
+        recorder_mock.async_import_statistics(
+            metadata,
+            [
+                StatisticData(
+                    start=start + timedelta(hours=hour), state=value, sum=total
+                )
+            ],
+            Statistics,
+        )
+    metadata = energy_statistics_metadata(first)
+    metadata["unit_of_measurement"] = UnitOfEnergy.WATT_HOUR
+    recorder_mock.async_import_statistics(
+        metadata,
+        [StatisticData(start=start + timedelta(minutes=55), state=50000, sum=12000)],
+        StatisticsShortTerm,
+    )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.old_power"),
+        [StatisticData(start=start, mean=30, min=10, max=50)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    registry.async_remove(first)
+    devices.async_remove_device(old_device)
+    set_energy(hass, second, 21)
+    set_energy(hass, third, 42)
+    set_power(hass, "sensor.second_power", 10)
+    set_power(hass, "sensor.third_power", 30)
+    entry = await create_integration(hass)
+    result = await submit_group(
+        hass,
+        entry,
+        CONTINUATION,
+        {
+            CONF_NAME: "Washing machine",
+            CONF_PREVIOUS_ENERGY_STATISTIC: first,
+            CONF_CURRENT_ENERGY_METER: second,
+            CONF_PREVIOUS_POWER_STATISTIC: "sensor.old_power",
+            CONF_CURRENT_POWER_METER: "sensor.second_power",
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    assert registry.async_get(target).device_id == second_device
+    assert registry.async_get(target).config_subentry_id == group.subentry_id
+    (overview,) = dr.async_entries_for_config_entry(devices, entry.entry_id)
+    assert overview.identifiers == {(DOMAIN, group.subentry_id)}
+    assert_value(hass, target, 16)
+    set_energy(hass, first, 999)
+    assert_value(hass, target, 16)
+    set_energy(hass, second, 22)
+    assert_value(hass, target, 17)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert_value(hass, target, 17)
+    assert registry.async_get(target).device_id == second_device
+    result = await submit_group(
+        hass, entry, GROUP_SUM, {CONF_NAME: "Room", CONF_DEVICES: [second_device]}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    set_energy(hass, second, 24)
+    assert_value(hass, target, 19)
+    assert_value(hass, "sensor.room_energy", 2)
+
+    registry.async_remove(second)
+    registry.async_remove("sensor.second_power")
+    devices.async_remove_device(second_device)
+    await hass.async_block_till_done()
+    assert registry.async_get(target).device_id is None
+    manager = hass.config_entries.subentries
+    form = await manager.async_init(
+        (entry.entry_id, CONTINUATION),
+        context={"source": "reconfigure", "subentry_id": group.subentry_id},
+    )
+
+    def interrupt_replacement(
+        recorder: Recorder, entity_id: str, history: History, *, replace: bool, **kwargs
+    ) -> None:
+        """Stop the replacement on either side of the Recorder transaction."""
+        if interrupt == "after_commit":
+            write_history(recorder, entity_id, history, replace=replace, **kwargs)
+        raise HomeAssistantError("Interrupted replacement")
+
+    with patch.object(
+        sensor, "write_history", interrupt_replacement if interrupt else write_history
+    ):
+        result = await manager.async_configure(
+            form["flow_id"],
+            {
+                CONF_NAME: group.title,
+                CONF_CURRENT_ENERGY_METER: third,
+                CONF_CURRENT_POWER_METER: "sensor.third_power",
+            },
+        )
+        await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    if interrupt:
+        assert_unavailable(hass, target)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert registry.async_get(target).device_id == third_device
+    assert devices.async_get(overview.id).configuration_url == (
+        f"homeassistant://{MEMBERS_PANEL_PATH}/{group.subentry_id}"
+    )
+    assert_value(hass, target, 26)
+    assert_value(hass, "sensor.washing_machine_power", 30)
+    set_energy(hass, third, 43)
+    assert_value(hass, target, 27)
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=6))
+    do_adhoc_statistics(hass, start=now)
+    await async_wait_recording_done(hass)
+    for period, expected in [("hour", [12, 20]), ("5minute", [12, 20, 27])]:
+        rows = await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start,
+            None,
+            {target},
+            period,
+            None,
+            {"sum"},
+        )
+        assert [row["sum"] for row in rows[target]] == expected
+
+    states = await hass.async_add_executor_job(
+        get_significant_states, hass, start, now, [target]
+    )
+    assert [float(state.state) for state in states[target]] == [12, 20]
+
+
+async def test_energy_continuation_without_new_statistics(
+    recorder_mock: Recorder, hass: HomeAssistant
+) -> None:
+    """Use the first live reading as a baseline and follow device reassignment."""
+    await hass.async_start()
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start -= timedelta(hours=1)
+    old, meter, target = (
+        "sensor.laundry_energy",
+        "sensor.meter",
+        "sensor.laundry_energy_2",
+    )
+    recorder_mock.async_import_statistics(
+        energy_statistics_metadata(old),
+        [StatisticData(start=start, state=900, sum=30)],
+        Statistics,
+    )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.old_power"),
+        [StatisticData(start=start, mean=20, min=5, max=60)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    register_meter_device(hass, "Plug", "meter", "meter_power")
+    set_power(hass, "sensor.meter_power", 40)
+    set_energy(hass, meter, 123)
+    entry = await create_integration(hass)
+    data = {
+        CONF_NAME: "Laundry",
+        CONF_PREVIOUS_ENERGY_STATISTIC: old,
+        CONF_CURRENT_ENERGY_METER: meter,
+        CONF_PREVIOUS_POWER_STATISTIC: "sensor.old_power",
+        CONF_CURRENT_POWER_METER: "sensor.meter_power",
+    }
+    for changes, error in [
+        ({CONF_PREVIOUS_ENERGY_STATISTIC: "sensor.missing"}, "invalid_statistic"),
+        ({CONF_PREVIOUS_ENERGY_STATISTIC: meter}, "same_meter"),
+        ({CONF_CURRENT_ENERGY_METER: old}, "invalid_meter"),
+    ]:
+        result = await submit_group(hass, entry, CONTINUATION, data | changes)
+        assert result["errors"] == {next(iter(changes)): error}
+    result = await submit_group(hass, entry, CONTINUATION, data)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert_value(hass, target, 30)
+    assert hass.states.get(old) is None
+    set_energy(hass, meter, 125)
+    assert_value(hass, target, 32)
+    registry = er.async_get(hass)
+    new_device = register_meter_device(hass, "Moved")
+    registry.async_update_entity(
+        meter, new_entity_id="sensor.moved", device_id=new_device
+    )
+    await hass.async_block_till_done()
+    assert registry.async_get(target).device_id is None
+    registry.async_update_entity("sensor.meter_power", device_id=new_device)
+    await hass.async_block_till_done()
+    assert registry.async_get(target).device_id == new_device
+    assert registry.async_get("sensor.laundry_power").device_id == new_device
+    set_energy(hass, "sensor.moved", 126)
+    assert_value(hass, target, 33)
+
+    (group,) = entry.subentries.values()
+    manager = hass.config_entries.subentries
+    for next_meter, error in [(target, "cyclic_group"), ("sensor.fresh", None)]:
+        if error is None:
+            register_meter_device(hass, "Fresh", "fresh", "fresh_power")
+            set_energy(hass, next_meter, 100)
+            set_power(hass, "sensor.fresh_power", 60)
+        form = await manager.async_init(
+            (entry.entry_id, CONTINUATION),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        result = await manager.async_configure(
+            form["flow_id"],
+            {
+                CONF_NAME: group.title,
+                CONF_CURRENT_ENERGY_METER: next_meter,
+                CONF_CURRENT_POWER_METER: "sensor.fresh_power"
+                if not error
+                else "sensor.meter_power",
+            },
+        )
+        if error:
+            assert result["errors"] == {"base": error}
+        else:
+            assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        assert_value(hass, target, 33)
+    set_energy(hass, "sensor.fresh", 102)
+    assert_value(hass, target, 35)
 
 
 @pytest.mark.parametrize(

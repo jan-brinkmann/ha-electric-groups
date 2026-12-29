@@ -20,10 +20,40 @@ Electric Groups combines energy consumption (kWh) and power draw (W) from differ
 - Add up energy consumption and current power draw from selected devices and individual sensors in **sum groups**.
 - Calculate the remaining consumption in **difference groups** by subtracting selected readings from the total measured by an upstream meter.
 - Import or rebuild **energy history** from recorded statistics for the **Energy Dashboard**. This lets you combine consumption before and after a meter replacement.
+- **Continue energy or power history** after replacing a meter and show the new sensors on the current meter's device page.
 - Compare live readings and energy use for preset or custom periods in the **members overview**. Sort members and filter them by energy use or on/off state.
 - Turn a sum group's relays and lights on or off together with the optional **group switch**.
 - Count **active devices** using relay and light states, assigned on/off entities, or power thresholds.
 - Use **diagnostic sensors** to identify missing readings and energy deviations. After an outage, Electric Groups fills gaps in group energy history by interpolating between valid readings.
+
+## Continue energy and power history after replacing a meter
+
+When you replace a meter or pair it through a different integration, Electric Groups continues the measurements the two devices share. If both devices measure energy and power, it carries both histories forward together. If one device only measures power, a power sensor on the other device is enough. The same applies to energy. Recorder needs a previous statistic for each measurement you continue.
+
+1. Open **Settings → Devices & services → Electric Groups → Continue energy and power history**.
+2. Enter a shared name, such as **Washing machine**.
+3. Select the **Old device** and **New device** and save. Electric Groups selects the matching sensors automatically. If a device has several sensors for the same measurement, choose the channel you want in the dialog.
+
+If you already removed the old device or its integration, leave **Old device** blank and select the available **Previous energy statistic**, **Previous power statistic** or both. You can also select a statistic from an earlier continuation. Select the current sensors individually or let Electric Groups find them using **New device**.
+
+One additional sensor appears on the new device page for each continued measurement. In this example, the entity IDs are `sensor.washing_machine_energy` and `sensor.washing_machine_power` if those IDs are available. Electric Groups uses the original sensors and their recorded data as read-only sources.
+
+Each continuation also has its own virtual device under **Settings → Devices & services → Electric Groups**. It shows live readings and source status. The display sensors have no separate long-term statistics. Use the continued energy sensor on the current meter for the Energy Dashboard.
+
+The configuration link under **Device info** opens the **Group members** overview. It shows the continued readings and the sensors on the current and previous meters. Select a device name or sensor to open it in Home Assistant. For energy, you can compare consumption over the selected period. The link stays the same when you replace the meter again.
+
+**Previous meters** lists sensors whose history was imported. Their live readings are shown for comparison. If a device has been removed, the overview shows its saved name when known and the previous statistics.
+
+Electric Groups restores the overview for older continuations from saved statistics when it loads. If a previous meter change cleared those details, open the continuation's settings and select **Previous device for the overview** or the previous statistic. Keep the current sensors selected to update the overview without importing history again.
+
+- **Energy.** Electric Groups adds the available hourly and five-minute statistics from both meters. If the old meter recorded 120 kWh and the new meter has already recorded 8 kWh, the combined sensor starts at 128 kWh. If the periods overlap, consumption from both meters counts. If the new meter has no statistics yet, its first reading sets the baseline. After the import, only changes from the current meter count.
+- **Power.** Electric Groups imports retained readings and the mean, minimum and maximum values from hourly and five-minute statistics. If both meters recorded data in the same interval, the current meter's values take priority for that interval. The sensor displays the current meter's power in watts. It becomes unavailable when the current reading is missing.
+
+The next time you replace the meter, choose **Edit energy and power history** from the continuation menu and select a sensor on the new device for each measurement you already track. The continued sensors move to the new device page with their entity IDs and histories. This works even if you have already removed the previous device.
+
+If you track just one measurement, you can edit the continuation to add the second measurement with its previous statistic and matching current sensor.
+
+When you add the whole device to a group, the group uses its own meters. You can select the continuation sensors individually.
 
 ## Sum and difference groups
 
@@ -31,7 +61,7 @@ Electric Groups combines energy consumption (kWh) and power draw (W) from differ
 
 A **sum group** shows how much the selected devices use together. It adds up energy consumption in kWh and current power in W separately. For example, you can track the lights in a room as a group. If two lights use 0.1 kWh and 0.2 kWh over the same period, their combined consumption is 0.3 kWh. If they draw 15 W and 25 W at the same time, the power sensor shows 40 W.
 
-#### Keeping energy history when replacing a meter
+#### Combining energy history with a sum group
 
 When you replace the meter for a device, a sum group can combine consumption from before and after the change into a single energy history. When creating the group, select the energy entities of both meters and enable **Import energy history**. The old entity still needs to be selectable at that point. The group imports the existing long-term statistics from both meters.
 
@@ -148,6 +178,10 @@ If a device you selected as a member gains compatible sensors, save the group ag
 ### Rebuild energy history
 
 When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing histories. The integration replaces the histories and short-term and long-term statistics for group energy and deviation with values recalculated from the recorded energy statistics of the selected sources. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
+
+For a **continuation** with an energy sensor, open **Edit energy and power history** to find the same option. First check the meters in **Group members**. After you confirm, Electric Groups replaces the continued energy sensor's history and short- and long-term statistics with values recalculated from all listed meters. The sensor keeps its entity ID. The rebuild affects only the continuation's energy history.
+
+Recorder must have energy statistics for each previous meter. If any are missing, Electric Groups stops before deleting the existing history. If the current meter has no statistics yet, its first available reading sets the baseline for future consumption.
 
 ## Energy and power
 
