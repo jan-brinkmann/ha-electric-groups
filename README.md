@@ -80,14 +80,21 @@ If the Marketplace opens the setup dialog after installation, confirm setup ther
 
 1. Open **Settings → Devices & services → Electric Groups** and select **Add sum group** or **Add difference group**.
 2. Enter a **Group name** for the virtual device as it should appear in Home Assistant.
-3. For a difference group, select exactly one **Base device** with exactly one enabled, compatible energy sensor. The group gets a power sensor if the base device has at least one enabled, compatible power sensor.
-4. Select at least one device or individual sensor. You can combine devices and individual sensors.
+3. Choose the **Base device**.
+
+   - For a sum group, this is optional. The group adds all enabled, compatible energy and power readings from the base device. Each sensor counts once, even if you also select it as a member.
+   - For a difference group, select a base device with exactly one enabled, compatible energy sensor. The group gets a power sensor if the base device has at least one enabled, compatible power sensor.
+
+4. Select the remaining devices and sensors. A difference group needs at least one member. A sum group can use the base device alone.
 
    - For a sum group, use **Devices**, **Energy sensors**, and **Power sensors** to choose which readings to add.
    - For a difference group, use **Devices to subtract**, **Energy sensors to subtract**, and **Power sensors to subtract** to choose which readings to subtract from the base device.
 
 5. Enable **Import energy history** if you want to calculate the group's consumption history from the existing long-term statistics of the selected energy entities. The group's energy sensor can be added to the Energy Dashboard to display this history.
-6. Confirm your selections. You can find the sensors on the group's device page.
+6. Enable **Show group sensors on the base device** if you want to see the group readings there. This option is off by default.
+7. Confirm your selections. You can find the sensors on the group's device page.
+
+When you enable this option, the group's energy and power also appear on the device page created by the base device's integration in Home Assistant. The additional sensors include the group name. Use the sensors on the group device for the Energy Dashboard and long-term statistics.
 
 When you save a group, it includes all enabled, compatible sensors from each selected member device for the measurements the group calculates. If the device provides both a total and readings for individual channels, select the sensors you want individually to avoid double counting. The same sensor counts once even if you select it both ways.
 
@@ -97,7 +104,7 @@ A sum group sensor is unavailable if you select no entities for that measurement
 
 Enable **Configure membership windows** when creating or editing a group. Add a row for each device you want to limit. Select a **Start date**, an **End date**, or both. Each date can include a time to the minute. A date without a time includes the whole day in Home Assistant’s time zone. Membership begins at the **Start time** and ends at the **End time**. For a meter replacement at 10:17, set the old meter’s end time and the new meter’s start time to 10:17.
 
-Membership is unlimited by default, including for existing groups. Remove a row to clear the limit. The dates apply to all selected energy and power sensors on the device, including individually selected sensors. A difference group's base device and standalone sensors contribute throughout.
+Membership is unlimited by default, including for existing groups. Remove a row to clear the limit. The dates apply to all selected energy and power sensors on the device, including individually selected sensors. The base device and standalone sensors contribute throughout in both group types. When you make a member the base device, the group clears its previous window.
 
 At the start of membership the group uses the current meter reading as its baseline. After membership ends the group retains the energy accumulated so far. Power and the active device count update automatically at both boundaries. **Require all entities** checks only the sources currently in their windows. The group switch uses the device selection.
 
@@ -107,7 +114,7 @@ You can add, edit or remove windows at any time. Saving preserves the recorded e
 
 ### Members overview
 
-The configuration link under **Device info** on the group device page opens the members overview. The tables show group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation and any notices about missing values or pending meter reports. The base device of a difference group and sensors without a device have separate tables. Select a device name to open its page, or select **Energy** or **Power** beneath it to open the corresponding entity. The measurements under **Group readings** also link to their entities. For sensors without a device, select the sensor name.
+The configuration link under **Device info** on the group device page opens the members overview. The tables show group and sensor readings in kWh for energy and W for power, along with each sensor's role in the calculation and any notices about missing values or pending meter reports. The base device and sensors without a device have separate tables. Select a device name to open its page, or select **Energy** or **Power** beneath it to open the corresponding entity. The measurements under **Group readings** also link to their entities. For sensors without a device, select the sensor name.
 
 Use **Energy period** to view the group's and its meters' energy for today, yesterday, this week, the current or previous month, the current or previous calendar year, or the last 24 hours, 7 days, 30 days, or 365 days. Calendar periods use Home Assistant's time zone, with weeks starting on Monday. Rolling periods count back in 24-hour days. The period applies to energy sorting as well.
 
@@ -125,7 +132,7 @@ The **Update automatically** switch is on by default. Turn it off to freeze the 
 
 The **Limit kWh to three decimal places** switch is on by default and rounds kWh readings in these tables as needed, with ties rounded away from zero. Your browser remembers both settings.
 
-Use **Sort members by** to sort devices and standalone sensors by name, power, or energy. Power and energy sort highest first using the sum of each device's available readings that contribute to the group for that measurement. The base device in a difference group appears above the other members. The page sorts on load, when you choose a sort order, or when you select **Sort again**. The chosen order applies to visible members during automatic updates. If updates are paused, sorting uses the readings you see.
+Use **Sort members by** to sort devices and standalone sensors by name, power, or energy. Power and energy sort highest first using the sum of each device's available readings that contribute to the group for that measurement. The base device appears above the other members. The page sorts on load, when you choose a sort order, or when you select **Sort again**. The chosen order applies to visible members during automatic updates. If updates are paused, sorting uses the readings you see.
 
 Turn on **Ignore name prefixes** to sort `MQTT Bathroom` under B (for Bathroom). The switch is off by default. Your browser remembers the switch and sort order for your user. Edit the shared **Name prefixes** list under **Settings → Devices & services → Electric Groups → Configure**. Enter prefixes on separate lines or separate them with commas.
 
@@ -147,7 +154,7 @@ By default, the group switch shows **On** as soon as at least one of its control
 
 ### Active devices
 
-The **Active devices** sensor appears on the group device page and in the members overview. By default, a member counts once when at least one of its own relays or lights is on. You can also add devices with a switch or light and no meter. A difference group counts its subtracting members only. The member's window applies to every on/off detection method.
+The **Active devices** sensor appears on the group device page and in the members overview. By default, a member counts once when at least one of its own relays or lights is on. You can also add devices with a switch or light and no meter. On/off detection and the group switch apply only to the other members of the group. The member's window applies to every on/off detection method.
 
 Each member's count appears next to its device name. Turn on **Show only active devices** to see members with a confirmed contribution to the total. The switch is off by default. Your browser remembers the setting.
 
@@ -160,7 +167,7 @@ The members overview flags missing readings or states while the sensor continues
 
 ### Edit or remove a group
 
-Go to **Settings → Devices & services → Electric Groups** and open the menu next to the group. You can edit or remove the group there. When editing, you can change the name and the selected devices and sensors. For a difference group, you can also choose a different base device.
+Go to **Settings → Devices & services → Electric Groups** and open the menu next to the group. You can edit or remove the group there. When editing, you can change the name, selected devices and sensors, base device and display option. For a sum group, you can also remove the base device.
 
 If a device you selected as a member gains compatible sensors, save the group again to include them. Leave **Rebuild energy history** off to continue from the group's current accumulated consumption. The first reading from a newly added meter then sets its starting point for future calculations.
 

@@ -80,14 +80,21 @@ Wenn der Marketplace nach der Installation den Einrichtungsdialog öffnet, best�
 
 1. Öffne **Einstellungen → Geräte & Dienste → Electric Groups** und wähle **Summengruppe hinzufügen** oder **Differenzgruppe hinzufügen**.
 2. Trage unter **Gruppenname** ein, wie das virtuelle Gerät in Home Assistant heißen soll.
-3. Wähle bei einer Differenzgruppe genau ein **Basisgerät** mit genau einem aktivierten, kompatiblen Energiesensor. Die Gruppe bekommt einen Leistungssensor, wenn das Basisgerät mindestens einen aktivierten, kompatiblen Leistungssensor hat.
-4. Wähle mindestens ein Gerät oder einen einzelnen Sensor aus. Du kannst Geräte und einzelne Sensoren kombinieren.
+3. Wähle das **Basisgerät**.
+
+   - Bei einer Summengruppe ist die Auswahl optional. Die Gruppe addiert alle aktivierten, kompatiblen Energie- und Leistungssensoren des Basisgeräts. Jeder Sensor zählt einmal, auch wenn du ihn zusätzlich als Mitglied auswählst.
+   - Bei einer Differenzgruppe brauchst du ein Basisgerät mit genau einem aktivierten, kompatiblen Energiesensor. Die Gruppe bekommt einen Leistungssensor, wenn das Basisgerät mindestens einen aktivierten, kompatiblen Leistungssensor hat.
+
+4. Wähle die übrigen Geräte und Sensoren aus. Eine Differenzgruppe braucht mindestens ein Mitglied. Bei einer Summengruppe kann das Basisgerät allein die Messwerte liefern.
 
    - Bei einer Summengruppe wählst du unter **Geräte**, **Energiesensoren** und **Leistungssensoren** aus, welche Werte addiert werden sollen.
    - Bei einer Differenzgruppe legst du unter **Abzuziehende Geräte**, **Abzuziehende Energiesensoren** und **Abzuziehende Leistungssensoren** fest, welche Werte vom Basisgerät abgezogen werden sollen.
 
 5. Aktiviere bei Bedarf **Energiehistorie übernehmen**, um die Verbrauchshistorie der Gruppe aus den vorhandenen Langzeitstatistiken der ausgewählten Energieentitäten zu berechnen. Der Energiesensor der Gruppe lässt sich zum Energie-Dashboard hinzufügen, um diese Historie dort anzuzeigen.
-6. Bestätige die Auswahl. Die Sensoren findest du auf der Geräteseite der Gruppe.
+6. Aktiviere bei Bedarf **Gruppensensoren auf dem Basisgerät anzeigen**. Diese Option ist standardmäßig ausgeschaltet.
+7. Bestätige die Auswahl. Die Sensoren findest du auf der Geräteseite der Gruppe.
+
+Wenn du die Anzeige auf dem Basisgerät aktivierst, erscheinen die Gruppenwerte für Energie und Leistung zusätzlich auf der Geräteseite, die die Integration des Basisgeräts in Home Assistant angelegt hat. Die zusätzlichen Sensoren tragen den Gruppennamen. Für das Energie-Dashboard und die Langzeitstatistik verwendest du die Sensoren auf dem Gruppengerät.
 
 Wenn du ein Gerät als Mitglied auswählst, übernimmt die Gruppe beim Speichern alle seine aktivierten, kompatiblen Sensoren für die Messgrößen, die sie berechnet. Liefert das Gerät sowohl einen Gesamtwert als auch Werte für einzelne Kanäle, wähle die gewünschten Sensoren einzeln aus, um Doppelzählungen zu vermeiden. Derselbe Sensor zählt einmal, auch wenn du ihn auf beiden Wegen auswählst.
 
@@ -97,7 +104,7 @@ Bei einer Summengruppe bleibt der Gruppensensor für eine Messgröße ohne ausge
 
 Aktiviere beim Erstellen oder Bearbeiten einer Gruppe **Zeitfenster konfigurieren**. Füge für jedes befristete Gerät einen Eintrag hinzu. Wähle ein **Startdatum**, ein **Enddatum** oder beide. Zu jedem Datum kannst du eine Uhrzeit auf die Minute genau angeben. Ohne Uhrzeit zählt der ganze Tag in der Zeitzone von Home Assistant. Mit Uhrzeit beginnt die Mitgliedschaft zur **Startzeit** und endet genau zur **Endzeit**. Bei einem Zählerwechsel um 10:17 Uhr wählst du für den alten Zähler 10:17 Uhr als Endzeit und für den neuen als Startzeit.
 
-Ohne Eintrag gilt die Mitgliedschaft unbegrenzt. Das gilt auch für bestehende Gruppen. Entferne den Eintrag, um eine Begrenzung aufzuheben. Die Daten gelten für alle ausgewählten Energie- und Leistungssensoren des Geräts, auch bei Einzelauswahl. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät zählen durchgehend.
+Ohne Eintrag gilt die Mitgliedschaft unbegrenzt. Das gilt auch für bestehende Gruppen. Entferne den Eintrag, um eine Begrenzung aufzuheben. Die Daten gelten für alle ausgewählten Energie- und Leistungssensoren des Geräts, auch bei Einzelauswahl. Das Basisgerät und Sensoren ohne Gerät zählen in beiden Gruppentypen durchgehend. Wenn du ein Mitglied zum Basisgerät machst, entfernt die Gruppe sein bisheriges Zeitfenster.
 
 Zu Beginn der Mitgliedschaft setzt die Gruppe beim aktuellen Zählerstand an. Nach dem Ende bleibt der bisherige Verbrauch erhalten. Die Leistung und die Anzahl eingeschalteter Geräte wechseln an beiden Grenzen automatisch. **Alle Entitäten erforderlich** berücksichtigt nur die gerade aktiven Messquellen. Der Gruppenschalter richtet sich nach der Geräteauswahl.
 
@@ -107,7 +114,7 @@ Du kannst Zeitfenster jederzeit hinzufügen, ändern oder entfernen. Die bisheri
 
 ### Mitgliederübersicht
 
-Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Die Tabellen zeigen die Gruppen- und Sensorwerte einheitlich in kWh für Energie und in W für Leistung. Pro Sensor stehen dort seine Rolle in der Berechnung und bei Bedarf ein Hinweis auf fehlende Werte oder ausstehende Zählerstandsmeldungen. Das Basisgerät einer Differenzgruppe und Sensoren ohne Gerät haben eigene Tabellen. Ein Klick auf den Gerätenamen öffnet die Geräteseite. Über **Energie** oder **Leistung** darunter öffnest du die jeweilige Entität. Unter **Gruppenwerte** sind die Messgrößen ebenfalls verlinkt. Sensoren ohne Gerät öffnest du über ihren Namen.
+Der Konfigurationslink unter **Geräteinformationen** auf der Geräteseite der Gruppe öffnet die Mitgliederübersicht. Die Tabellen zeigen die Gruppen- und Sensorwerte einheitlich in kWh für Energie und in W für Leistung. Pro Sensor stehen dort seine Rolle in der Berechnung und bei Bedarf ein Hinweis auf fehlende Werte oder ausstehende Zählerstandsmeldungen. Das Basisgerät und Sensoren ohne Gerät haben eigene Tabellen. Ein Klick auf den Gerätenamen öffnet die Geräteseite. Über **Energie** oder **Leistung** darunter öffnest du die jeweilige Entität. Unter **Gruppenwerte** sind die Messgrößen ebenfalls verlinkt. Sensoren ohne Gerät öffnest du über ihren Namen.
 
 Unter **Zeitraum für den Energieverbrauch** kannst du den Verbrauch der Gruppe und ihrer Zähler für heute, gestern, diese Woche, den aktuellen oder letzten Monat, das aktuelle oder letzte Kalenderjahr oder für die letzten 24 Stunden, 7 Tage, 30 Tage oder 365 Tage anzeigen. Kalenderzeiträume folgen der Zeitzone von Home Assistant und Wochen beginnen am Montag. Rollierende Zeiträume zählen in 24-Stunden-Tagen zurück. Die Sortierung nach Energieverbrauch verwendet ebenfalls den ausgewählten Zeitraum.
 
@@ -125,7 +132,7 @@ Der Schalter **Automatisch aktualisieren** ist standardmäßig aktiv. Schalte ih
 
 Der Schalter **kWh auf drei Nachkommastellen begrenzen** ist standardmäßig aktiv und rundet die kWh-Anzeige in diesen Tabellen bei Bedarf kaufmännisch. Der Browser merkt sich beide Einstellungen.
 
-Unter **Mitglieder sortieren nach** kannst du Geräte und Sensoren ohne Gerät nach Name, Leistung oder Energieverbrauch sortieren. Bei Leistung und Energie stehen die höchsten verfügbaren Werte zuerst. Pro Gerät zählt die Summe seiner verfügbaren Messwerte, die für diese Messgröße in die Gruppe eingehen. Bei einer Differenzgruppe steht das Basisgerät vor den übrigen Mitgliedern. Die Reihenfolge wird beim Laden, bei der Auswahl einer Sortierung oder über **Erneut sortieren** festgelegt. Bei automatischen Aktualisierungen erscheinen die sichtbaren Mitglieder in dieser Reihenfolge. Bei pausierter Aktualisierung verwendet die Sortierung die angezeigten Werte.
+Unter **Mitglieder sortieren nach** kannst du Geräte und Sensoren ohne Gerät nach Name, Leistung oder Energieverbrauch sortieren. Bei Leistung und Energie stehen die höchsten verfügbaren Werte zuerst. Pro Gerät zählt die Summe seiner verfügbaren Messwerte, die für diese Messgröße in die Gruppe eingehen. Das Basisgerät steht vor den übrigen Mitgliedern. Die Reihenfolge wird beim Laden, bei der Auswahl einer Sortierung oder über **Erneut sortieren** festgelegt. Bei automatischen Aktualisierungen erscheinen die sichtbaren Mitglieder in dieser Reihenfolge. Bei pausierter Aktualisierung verwendet die Sortierung die angezeigten Werte.
 
 Mit **Namenspräfixe ignorieren** wird `MQTT Badezimmer` unter B (für Badezimmer) einsortiert. Der Schalter ist standardmäßig aus. Der Browser merkt sich die Sortierwahl und den Schalter für deinen Benutzer. Unter **Einstellungen → Geräte & Dienste → Electric Groups → Konfigurieren** kannst du die gemeinsame Liste **Namenspräfixe** für alle Gruppen bearbeiten. Gib die Präfixe zeilenweise oder durch Kommas getrennt ein.
 
@@ -147,7 +154,7 @@ Standardmäßig zeigt der Gruppenschalter **Ein**, sobald mindestens eine seiner
 
 ### Eingeschaltete Geräte
 
-Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Standardmäßig zählt jedes Mitglied einmal, wenn mindestens eines seiner eigenen Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Bei einer Differenzgruppe zählen nur die abzuziehenden Mitglieder. Das Zeitfenster des Mitglieds gilt für alle Arten der Einschalterkennung.
+Der Sensor **Eingeschaltete Geräte** erscheint auf dem Gruppengerät und in der Mitgliederübersicht. Standardmäßig zählt jedes Mitglied einmal, wenn mindestens eines seiner eigenen Relais oder Lichter eingeschaltet ist. Du kannst auch Geräte mit Schalter oder Licht ohne eigenen Stromzähler aufnehmen. Einschalterkennung und Gruppenschalter berücksichtigen nur die übrigen Mitglieder der Gruppe. Das Zeitfenster des Mitglieds gilt für alle Arten der Einschalterkennung.
 
 Neben dem Gerätenamen steht, mit welcher Anzahl das Mitglied zum Gesamtwert beiträgt. Aktiviere **Nur eingeschaltete Geräte**, um nur Mitglieder mit einem bestätigten Beitrag anzuzeigen. Der Schalter ist standardmäßig aus. Dein Browser merkt sich die Einstellung.
 
@@ -160,7 +167,7 @@ Die Mitgliederübersicht markiert fehlende Messwerte oder Schaltzustände. Der S
 
 ### Gruppe bearbeiten oder entfernen
 
-Öffne unter **Einstellungen → Geräte & Dienste → Electric Groups** das Menü neben der Gruppe. Dort kannst du die Gruppe bearbeiten oder entfernen. Beim Bearbeiten kannst du den Namen und die Auswahl der Geräte und Sensoren ändern. Bei einer Differenzgruppe kannst du auch ein anderes Basisgerät wählen.
+Öffne unter **Einstellungen → Geräte & Dienste → Electric Groups** das Menü neben der Gruppe. Dort kannst du die Gruppe bearbeiten oder entfernen. Beim Bearbeiten kannst du den Namen, die Auswahl der Geräte und Sensoren, das Basisgerät und die Anzeige der Gruppensensoren ändern. Bei einer Summengruppe kannst du das Basisgerät auch entfernen.
 
 Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, speichere die Gruppe erneut, um diese Sensoren einzubeziehen. Lass die Option **Energiehistorie neu aufbauen** deaktiviert, wenn die Gruppe ab dem bisherigen Verbrauch weiterrechnen soll. Der erste Messwert eines neu hinzugefügten Zählers dient dann als Ausgangspunkt für die weitere Berechnung.
 

@@ -35,6 +35,8 @@
           "description": "Füge Geräte hinzu oder wähle einzelne Sensoren aus. Ein Gerät bringt alle seine aktivierten, kompatiblen Energie- und Leistungssensoren ein.",
           "data": {
             "name": "Gruppenname",
+            "base_device": "Basisgerät (optional)",
+            "show_on_base_device": "Gruppensensoren auf dem Basisgerät anzeigen",
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
@@ -44,6 +46,8 @@
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
+            "base_device": "Das Basisgerät trägt seine kompatiblen Messwerte immer zur Summe bei. Für dieses Gerät gibt es kein Zeitfenster.",
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
             "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
             "configure_membership": "Lege das Zeitfenster für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte fest.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
@@ -55,6 +59,8 @@
           "description": "Füge Geräte hinzu oder wähle einzelne Sensoren aus. Ein Gerät bringt alle seine aktivierten, kompatiblen Energie- und Leistungssensoren ein.",
           "data": {
             "name": "Gruppenname",
+            "base_device": "Basisgerät (optional)",
+            "show_on_base_device": "Gruppensensoren auf dem Basisgerät anzeigen",
             "devices": "Geräte",
             "energy_entities": "Energiesensoren",
             "power_entities": "Leistungssensoren",
@@ -64,6 +70,8 @@
             "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
+            "base_device": "Das Basisgerät trägt seine kompatiblen Messwerte immer zur Summe bei. Für dieses Gerät gibt es kein Zeitfenster.",
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
             "require_all_on": "Wenn aktiviert, zeigt der Gruppenschalter erst dann Ein, wenn alle Schalter und Lichter der Gruppe an sind. Sonst genügt eine eingeschaltete Entität.",
             "rebuild_history": "Aktiviere diese Option, um geänderte Zeitfenster rückwirkend auf die Energiehistorie der Gruppe anzuwenden.",
             "configure_membership": "Füge Zeitfenster hinzu, ändere oder entferne sie. Sie gelten für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte.",
@@ -72,7 +80,7 @@
         },
         "membership": {
           "title": "Zeitfenster für die Mitgliedschaft",
-          "description": "Füge für jedes befristete Mitglied einen Eintrag hinzu. Wähle ein Start- und/oder Enddatum. Ohne Uhrzeit zählt der ganze Tag. Mit Uhrzeit beginnt oder endet die Mitgliedschaft genau zu dieser Minute in der Zeitzone von Home Assistant. Entferne den Eintrag, um die Begrenzung aufzuheben.",
+          "description": "Füge für jedes befristete Mitglied einen Eintrag hinzu. Wähle ein Start- und/oder Enddatum. Ohne Uhrzeit zählt der ganze Tag. Mit Uhrzeit beginnt oder endet die Mitgliedschaft genau zu dieser Minute in der Zeitzone von Home Assistant. Entferne den Eintrag, um die Begrenzung aufzuheben. Für das Basisgerät gilt die Mitgliedschaft unbegrenzt.",
           "data": {
             "member_windows": "Zeitfenster für die Mitgliedschaft"
           }
@@ -99,6 +107,8 @@
         "cyclic_group": "Durch diese Auswahl würde die Gruppe von sich selbst abhängen.",
         "device_without_sensors": "Wähle Geräte mit einem aktivierten Schalter, Licht oder kompatiblen Energie- oder Leistungssensor.",
         "empty_name": "Gib einen Namen für die Gruppe ein.",
+        "base_device_without_sensors": "Wähle ein Basisgerät mit mindestens einem kompatiblen Energie- oder Leistungssensor.",
+        "display_requires_base": "Wähle ein Basisgerät oder deaktiviere die Anzeige auf dem Basisgerät.",
         "invalid_sensor": "Wähle einen aktivierten Sensor mit passender Geräteklasse und Einheit.",
         "threshold_requires_member_power": "Wähle eine Leistungsentität aus der Gruppenauswahl.",
         "select_membership_member": "Wähle ein Gerät aus den Gruppenmitgliedern.",
@@ -141,9 +151,11 @@
             "configure_membership": "Zeitfenster konfigurieren",
             "configure_device_detection": "Einschalterkennung konfigurieren",
             "base_device": "Basisgerät",
+            "show_on_base_device": "Gruppensensoren auf dem Basisgerät anzeigen",
             "import_history": "Energiehistorie übernehmen"
           },
           "data_description": {
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
             "configure_membership": "Lege das Zeitfenster für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte fest.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle.",
             "import_history": "Berechnet die Historie der Gruppenenergie und Abweichung aus den aufgezeichneten Energiestatistiken der gewählten Quellen."
@@ -158,11 +170,13 @@
             "energy_entities": "Abzuziehende Energiesensoren",
             "power_entities": "Abzuziehende Leistungssensoren",
             "base_device": "Basisgerät",
+            "show_on_base_device": "Gruppensensoren auf dem Basisgerät anzeigen",
             "rebuild_history": "Energiehistorie neu aufbauen",
             "configure_membership": "Zeitfenster konfigurieren",
             "configure_device_detection": "Einschalterkennung konfigurieren"
           },
           "data_description": {
+            "show_on_base_device": "Zeigt Energie und Leistung der Gruppe zusätzlich auf der Geräteseite des Basisgeräts an.",
             "rebuild_history": "Aktiviere diese Option, um geänderte Zeitfenster rückwirkend auf die Energiehistorie der Gruppe anzuwenden.",
             "configure_membership": "Füge Zeitfenster hinzu, ändere oder entferne sie. Sie gelten für Energie, Abweichung, Leistung und die Anzahl eingeschalteter Geräte.",
             "configure_device_detection": "Wähle im nächsten Schritt je Gerät Ein/Aus-Entitäten oder eine Leistungsschwelle."
@@ -170,7 +184,7 @@
         },
         "membership": {
           "title": "Zeitfenster für die Mitgliedschaft",
-          "description": "Füge für jedes befristete Mitglied einen Eintrag hinzu. Wähle ein Start- und/oder Enddatum. Ohne Uhrzeit zählt der ganze Tag. Mit Uhrzeit beginnt oder endet die Mitgliedschaft genau zu dieser Minute in der Zeitzone von Home Assistant. Entferne den Eintrag, um die Begrenzung aufzuheben.",
+          "description": "Füge für jedes befristete Mitglied einen Eintrag hinzu. Wähle ein Start- und/oder Enddatum. Ohne Uhrzeit zählt der ganze Tag. Mit Uhrzeit beginnt oder endet die Mitgliedschaft genau zu dieser Minute in der Zeitzone von Home Assistant. Entferne den Eintrag, um die Begrenzung aufzuheben. Für das Basisgerät gilt die Mitgliedschaft unbegrenzt.",
           "data": {
             "member_windows": "Zeitfenster für die Mitgliedschaft"
           }
@@ -274,6 +288,12 @@
       },
       "power": {
         "name": "Leistung"
+      },
+      "base_energy": {
+        "name": "{group} Energie"
+      },
+      "base_power": {
+        "name": "{group} Leistung"
       },
       "active_devices": {
         "name": "Eingeschaltete Geräte",

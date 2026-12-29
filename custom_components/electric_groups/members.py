@@ -38,7 +38,7 @@ from .name_prefixes import (
     async_load_default_name_prefixes,
 )
 from .source_status import source_status_signal
-from .sources import SourceWeights, member_device_ids
+from .sources import async_base_device, base_source_refs, member_device_ids
 from .statistics import async_wait_for_recorder, read_member_energy, read_period_energy
 
 if TYPE_CHECKING:
@@ -115,39 +115,6 @@ def _device_details(device: dr.AnyDeviceEntry) -> dict[str, str]:
 
 
 @callback
-def _async_base_device(
-    devices: dr.DeviceRegistry,
-    entities: er.EntityRegistry,
-    base_id: str | None,
-    energy_weights: SourceWeights,
-) -> dr.AnyDeviceEntry | None:
-    """Resolve a linkable base, following its energy sensor after a registry split."""
-    if base_id is None:
-        return None
-    base = devices.async_get(base_id, include_composite_devices=False)
-    if base is not None:
-        return base
-
-    for ref, weight in energy_weights.items():
-        if (
-            weight > 0
-            and (entry := entities.async_get(ref)) is not None
-            and entry.device_id is not None
-        ):
-            return devices.async_get(entry.device_id, include_composite_devices=False)
-    return None
-
-
-def _sensor_role(weight: int | None, is_difference: bool) -> SensorRole:
-    """Translate a configured weight into the sensor's role in the group."""
-    if weight is None:
-        return "inactive"
-    if not is_difference:
-        return "add"
-    return "base" if weight > 0 else "subtract"
-
-
-@callback
 def _async_member_sensors(
     entities: er.EntityRegistry, entry: ElectricGroupsEntry, group: ConfigSubentry
 ) -> list[MemberSensor]:
@@ -156,15 +123,17 @@ def _async_member_sensors(
     storage = getattr(entry, "runtime_data", None)
     statuses = storage.source_statuses if storage is not None else {}
     is_difference = group.subentry_type == GROUP_DIFFERENCE
+    base_refs = base_source_refs(group.data, is_difference=is_difference)
+    member_role: SensorRole = "subtract" if is_difference else "add"
     dates = group.data.get(CONF_MEMBER_WINDOWS, {})
     now = dt_util.utcnow().timestamp()
     for field, kind in ENTITY_FIELDS.items():
         status = statuses.get((group.subentry_id, kind))
         missing = set(status.missing_sources) if status else set()
         pending = set(status.pending_reports) if status else set()
-        weights = {
-            entity_id: weight
-            for ref, weight in group.data[CONF_SOURCES][kind].items()
+        roles: dict[str, SensorRole] = {
+            entity_id: "base" if ref in base_refs else member_role
+            for ref in group.data[CONF_SOURCES][kind]
             if (entity_id := er.async_resolve_entity_id(entities, ref)) is not None
         }
         selected = {
@@ -172,7 +141,7 @@ def _async_member_sensors(
             for ref in group.data.get(field, ())
             if (entity_id := er.async_resolve_entity_id(entities, ref)) is not None
         }
-        for entity_id in sorted(weights.keys() | selected):
+        for entity_id in sorted(roles.keys() | selected):
             entity = entities.async_get(entity_id)
             issue: Literal["missing", "pending"] | None = None
             if entity_id in missing:
@@ -185,10 +154,14 @@ def _async_member_sensors(
                 name=(entity.name or entity.original_name) if entity else None,
                 registered=entity is not None,
                 measurement=kind,
-                role=_sensor_role(weights.get(entity_id), is_difference),
+                role=roles.get(entity_id, "inactive"),
                 issue=issue,
             )
-            if sensor["role"] != "base" and (bounds := dates.get(sensor["device_id"])):
+            if (
+                sensor["role"] != "base"
+                and sensor["device_id"] != group.data.get(CONF_BASE_DEVICE)
+                and (bounds := dates.get(sensor["device_id"]))
+            ):
                 sensor["membership"] = {
                     **bounds,
                     "active": MembershipWindow.from_dates(bounds).contains(now),
@@ -207,14 +180,10 @@ def _async_members(
     """Return the group members, enabled readings, and shared name prefixes."""
     devices = dr.async_get(hass)
     entities = er.async_get(hass)
-    base_id = group.data.get(CONF_BASE_DEVICE)
-    base = _async_base_device(
-        devices, entities, base_id, group.data[CONF_SOURCES][SensorDeviceClass.ENERGY]
-    )
+    is_difference = group.subentry_type == GROUP_DIFFERENCE
+    base = async_base_device(hass, group.data, is_difference=is_difference)
     sensors = _async_member_sensors(entities, entry, group)
-    member_ids = member_device_ids(
-        hass, group.data, is_difference=group.subentry_type == GROUP_DIFFERENCE
-    )
+    member_ids = member_device_ids(hass, group.data, is_difference=is_difference)
     members = [
         _device_details(member)
         for device_id in member_ids - {device.id}

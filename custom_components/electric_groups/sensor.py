@@ -32,6 +32,7 @@ from homeassistant.core import (
     callback,
 )
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -58,9 +59,11 @@ from . import (
 from .active_devices import GroupActiveDevicesSensor
 from .const import (
     ATTR_HISTORY_REBUILD_ID,
+    BASE_DISPLAY_KEYS,
     CONF_HISTORY_REBUILD_ID,
     CONF_IMPORT_HISTORY,
     CONF_MEMBER_WINDOWS,
+    CONF_SHOW_ON_BASE_DEVICE,
     CONF_SOURCES,
     DEVIATION,
     DOMAIN,
@@ -80,7 +83,7 @@ from .history_rebuild import rebuild_store
 from .interpolation import fill_energy_gap, find_recorded_energy_gaps
 from .membership import MembershipWindow, async_track_membership, source_windows
 from .source_status import SourceStatus, SourceStatusState
-from .sources import Reading, SourceWeights, read_measurement
+from .sources import Reading, SourceWeights, async_base_device, read_measurement
 from .statistics import (
     async_recorder_job,
     async_wait_for_recorder,
@@ -100,27 +103,40 @@ async def async_setup_entry(
     entry: ElectricGroupsEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up measurements, the active-device count, and diagnostics for each group."""
+    """Set up each group and its optional readings on the existing base device."""
+    registry = er.async_get(hass)
     for group in entry.subentries.values():
         device_info = group_device_info(group)
+        is_difference = group.subentry_type == GROUP_DIFFERENCE
+        base = (
+            async_base_device(hass, group.data, is_difference=is_difference)
+            if group.data.get(CONF_SHOW_ON_BASE_DEVICE)
+            else None
+        )
         # Reserve the diagnostic's entity ID before energy history can be imported.
         entities: list[SensorEntity] = [
             GroupEnergyDeviationSensor(group, device_info, entry.runtime_data),
-            GroupEnergySensor(entry, group, device_info),
         ]
         power_sources = group.data[CONF_SOURCES][SensorDeviceClass.POWER]
-        if group.subentry_type != GROUP_DIFFERENCE or any(
-            weight > 0 for weight in power_sources.values()
-        ):
-            entities.append(
-                GroupPowerSensor(
-                    group, device_info, SensorDeviceClass.POWER, entry.runtime_data
+        measurements = {SensorDeviceClass.ENERGY}
+        if not is_difference or any(weight > 0 for weight in power_sources.values()):
+            measurements.add(SensorDeviceClass.POWER)
+        for kind, display_key in BASE_DISPLAY_KEYS.items():
+            if kind in measurements:
+                entities.append(
+                    GroupEnergySensor(entry, group, device_info)
+                    if kind == SensorDeviceClass.ENERGY
+                    else GroupPowerSensor(group, device_info, kind, entry.runtime_data)
                 )
-            )
-        else:
-            registry = er.async_get(hass)
-            if entity_id := registry.async_get_entity_id(
-                "sensor", entry.domain, f"{group.subentry_id}_{SensorDeviceClass.POWER}"
+            elif entity_id := registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{group.subentry_id}_{kind}"
+            ):
+                registry.async_remove(entity_id)
+
+            if base is not None and kind in measurements:
+                entities.append(GroupBaseDisplaySensor(group, base, kind))
+            elif entity_id := registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{group.subentry_id}_{display_key}"
             ):
                 registry.async_remove(entity_id)
         entities.extend(
@@ -129,6 +145,91 @@ async def async_setup_entry(
         )
         entities.append(GroupActiveDevicesSensor(group, device_info))
         async_add_entities(entities, config_subentry_id=group.subentry_id)
+
+
+class GroupBaseDisplaySensor(SensorEntity):
+    """Display the published group value without creating a second statistics series."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_available = False
+
+    def __init__(
+        self, group: ConfigSubentry, base: dr.AnyDeviceEntry, kind: SensorDeviceClass
+    ) -> None:
+        """Attach to the original device without registering a new device identity."""
+        self.device_entry = base
+        self._attr_translation_key = BASE_DISPLAY_KEYS[kind]
+        self._attr_unique_id = f"{group.subentry_id}_{self._attr_translation_key}"
+        self._attr_translation_placeholders = {"group": group.title}
+        self._attr_device_class = kind
+        self._attr_native_unit_of_measurement = MEASUREMENTS[kind][1]
+        self._attr_suggested_display_precision = (
+            3 if kind == SensorDeviceClass.ENERGY else 1
+        )
+        self._source_unique_id = f"{group.subentry_id}_{kind}"
+        self._unsub_source: Callable[[], None] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the group sensor by registry identity across entity renames."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._async_unsubscribe)
+        self._async_subscribe()
+
+    @callback
+    def _async_unsubscribe(self) -> None:
+        """Release the listeners on the previous group entity ID."""
+        if self._unsub_source is not None:
+            self._unsub_source()
+            self._unsub_source = None
+
+    @callback
+    def _async_subscribe(self) -> None:
+        """Read the initial value and listen for changes to the published state."""
+        self._async_unsubscribe()
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            "sensor", DOMAIN, self._source_unique_id
+        )
+        if entity_id is None:
+            self._attr_available = False
+            return
+        unsub_state = async_track_state_change_event(
+            self.hass, entity_id, self._async_state_changed
+        )
+        unsub_registry = async_track_entity_registry_updated_event(
+            self.hass, entity_id, self._async_registry_changed
+        )
+
+        @callback
+        def unsubscribe() -> None:
+            """Stop tracking the group sensor's state and registry entry."""
+            unsub_state()
+            unsub_registry()
+
+        self._unsub_source = unsubscribe
+        self._async_set_reading(self.hass.states.get(entity_id))
+
+    @callback
+    def _async_registry_changed(
+        self, event: Event[er.EventEntityRegistryUpdatedData]
+    ) -> None:
+        """Rebind after a rename or mark the display unavailable on removal."""
+        if "old_entity_id" in event.data or event.data["action"] == "remove":
+            self._async_subscribe()
+            self.async_write_ha_state()
+
+    @callback
+    def _async_state_changed(self, event: Event[EventStateChangedData]) -> None:
+        """Mirror the published value, including availability and history imports."""
+        self._async_set_reading(event.data["new_state"])
+        self.async_write_ha_state()
+
+    @callback
+    def _async_set_reading(self, state: State | None) -> None:
+        """Normalize the group reading to the display's native unit."""
+        reading = read_measurement(state, self._attr_device_class)
+        self._attr_available = reading is not None
+        self._attr_native_value = reading.value if reading else None
 
 
 class GroupEnergyDeviationSensor(SensorEntity):

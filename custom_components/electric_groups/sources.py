@@ -23,7 +23,9 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTR_HISTORY_REBUILD_ID,
+    BASE_DISPLAY_KEYS,
     CONF_BASE_DEVICE,
+    CONF_BASE_SOURCES,
     CONF_DEVICES,
     CONF_POWER_ENTITIES,
     CONF_SOURCES,
@@ -69,13 +71,19 @@ class Reading:
 
 @callback
 def source_class(hass: HomeAssistant, entity_id: str) -> SensorDeviceClass | None:
-    """Return the supported measurement class, including for offline sensors."""
+    """Identify compatible meters, including offline ones, excluding displays."""
     if split_entity_id(entity_id)[0] != SENSOR_DOMAIN:
         return None
     state = hass.states.get(entity_id)
     attributes = state.attributes if state is not None else {}
     entry = er.async_get(hass).async_get(entity_id)
-    if entry is not None and entry.disabled:
+    if entry is not None and (
+        entry.disabled
+        or (
+            entry.platform == DOMAIN
+            and entry.translation_key in BASE_DISPLAY_KEYS.values()
+        )
+    ):
         return None
     device_class = attributes.get(ATTR_DEVICE_CLASS)
     unit = attributes.get(ATTR_UNIT_OF_MEASUREMENT)
@@ -129,6 +137,45 @@ def device_controls(registry: er.EntityRegistry, device_id: str) -> list[str]:
 
 
 @callback
+def base_source_refs(data: Mapping[str, Any], *, is_difference: bool) -> set[str]:
+    """Use saved references for sum bases and positive weights for differences."""
+    if not is_difference:
+        return set(data.get(CONF_BASE_SOURCES, ()))
+    return {
+        ref
+        for weights in data[CONF_SOURCES].values()
+        for ref, weight in weights.items()
+        if weight > 0
+    }
+
+
+@callback
+def async_base_device(
+    hass: HomeAssistant, data: Mapping[str, Any], *, is_difference: bool
+) -> dr.AnyDeviceEntry | None:
+    """Resolve the base device, following its meters after a registry split."""
+    if not (base_id := data.get(CONF_BASE_DEVICE)):
+        return None
+    devices = dr.async_get(hass)
+    if base := devices.async_get(base_id, include_composite_devices=False):
+        return base
+
+    registry = er.async_get(hass)
+    refs = base_source_refs(data, is_difference=is_difference)
+    for kind in MEASUREMENTS:
+        for ref in data[CONF_SOURCES][kind]:
+            if ref not in refs or (entity := registry.async_get(ref)) is None:
+                continue
+            if entity.device_id and (
+                base := devices.async_get(
+                    entity.device_id, include_composite_devices=False
+                )
+            ):
+                return base
+    return None
+
+
+@callback
 def member_device_ids(
     hass: HomeAssistant, data: Mapping[str, Any], *, is_difference: bool
 ) -> set[str]:
@@ -145,14 +192,13 @@ def member_device_ids(
             if entity.device_id is not None
         }
         members.update(current_ids or {device_id})
-    bases = {data.get(CONF_BASE_DEVICE)} if is_difference else set()
+    bases = {data.get(CONF_BASE_DEVICE)}
+    base_refs = base_source_refs(data, is_difference=is_difference)
     for field, kind in ENTITY_FIELDS.items():
-        selections = dict.fromkeys(data.get(field, ()), -1) | data[CONF_SOURCES][kind]
-        for ref, weight in selections.items():
+        selections = set(data.get(field, ())) | data[CONF_SOURCES][kind].keys()
+        for ref in selections:
             if (entity := registry.async_get(ref)) and entity.device_id is not None:
-                (bases if is_difference and weight > 0 else members).add(
-                    entity.device_id
-                )
+                (bases if ref in base_refs else members).add(entity.device_id)
     devices = dr.async_get(hass)
     return {
         device_id
