@@ -45,6 +45,7 @@ from homeassistant.helpers.typing import UNDEFINED
 
 from .const import (
     CONF_BASE_DEVICE,
+    CONF_BASE_SOURCES,
     CONF_CONFIGURE_DEVICE_DETECTION,
     CONF_CONFIGURE_MEMBERSHIP,
     CONF_DEVICES,
@@ -58,6 +59,7 @@ from .const import (
     CONF_REBUILD_HISTORY,
     CONF_REQUIRE_ALL_ON,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
+    CONF_SHOW_ON_BASE_DEVICE,
     CONF_SOURCES,
     DOMAIN,
     ENTITY_FIELDS,
@@ -425,6 +427,16 @@ class GroupFlow(ConfigSubentryFlow):
                     }
                 }
             )
+        else:
+            schema[prob.Optional(CONF_BASE_DEVICE)] = DeviceSelector(
+                {"entity": SENSOR_FILTERS}
+            )
+        schema[
+            prob.Optional(
+                CONF_SHOW_ON_BASE_DEVICE,
+                default=existing.get(CONF_SHOW_ON_BASE_DEVICE, False),
+            )
+        ] = BooleanSelector()
         schema[prob.Optional(CONF_DEVICES)] = DeviceSelector(
             {
                 "entity": [*SENSOR_FILTERS, {"domain": list(CONTROL_DOMAINS)}],
@@ -878,15 +890,17 @@ class GroupFlow(ConfigSubentryFlow):
                     for ref in user_input.get(key, [])
                 )
             )
-        if self.group_type == GROUP_DIFFERENCE:
-            data[CONF_BASE_DEVICE] = user_input[CONF_BASE_DEVICE]
+        if base_id := user_input.get(CONF_BASE_DEVICE):
+            data[CONF_BASE_DEVICE] = base_id
+        if user_input.get(CONF_SHOW_ON_BASE_DEVICE):
+            data[CONF_SHOW_ON_BASE_DEVICE] = True
         return data
 
     @callback
     def _async_build_sources(
         self, data: dict[str, Any], errors: dict[str, str]
     ) -> dict[SensorDeviceClass, SourceWeights]:
-        """Resolve group sources and require exactly one energy sensor at the base."""
+        """Add a sum base once or subtract members from a single energy meter."""
         registry = er.async_get(self.hass)
         members = {device_class: set() for device_class in MEASUREMENTS}
         base = {device_class: set() for device_class in MEASUREMENTS}
@@ -906,16 +920,26 @@ class GroupFlow(ConfigSubentryFlow):
                     errors[key] = "invalid_sensor"
                 else:
                     members[device_class].add(ref)
+        base_id = data.get(CONF_BASE_DEVICE)
+        if base_id:
+            base = device_sources(self.hass, base_id)
+        elif data.get(CONF_SHOW_ON_BASE_DEVICE):
+            errors[CONF_BASE_DEVICE] = "display_requires_base"
+
         member_weight = 1
         if self.group_type == GROUP_DIFFERENCE:
             member_weight = -1
-            base = device_sources(self.hass, data[CONF_BASE_DEVICE])
             if len(base[SensorDeviceClass.ENERGY]) != 1:
                 errors[CONF_BASE_DEVICE] = "base_device_requires_one_energy_sensor"
             if not base[SensorDeviceClass.POWER]:
                 members[SensorDeviceClass.POWER].clear()
             if any(members[kind] & base[kind] for kind in MEASUREMENTS):
                 errors["base"] = "overlapping_base"
+        elif base_id:
+            if not any(base.values()):
+                errors[CONF_BASE_DEVICE] = "base_device_without_sensors"
+            # Sum weights alone cannot distinguish the base after a device split.
+            data[CONF_BASE_SOURCES] = sorted(set().union(*base.values()))
 
         return {
             kind: dict.fromkeys(sorted(base[kind]), 1)

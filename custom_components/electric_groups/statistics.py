@@ -1,6 +1,7 @@
 """Read and rebuild Electric Groups energy and deviation from Recorder statistics."""
 
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -52,7 +53,17 @@ from homeassistant.helpers.json import json_bytes
 from homeassistant.helpers.recorder import session_scope
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
-from sqlalchemy import delete, desc, func, literal, or_, select, union_all, update
+from sqlalchemy import (
+    delete,
+    desc,
+    func,
+    insert,
+    literal,
+    or_,
+    select,
+    union_all,
+    update,
+)
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Select
 
@@ -70,6 +81,15 @@ _UNIT = UnitOfEnergy.KILO_WATT_HOUR
 _FIVE_MINUTES = 300
 _HOUR = 3600
 _SAMPLE_OFFSET = 0.000002
+_LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class DisplayHistory:
+    """Registry creation time and prior successful sync for this group's display."""
+
+    created_at: float
+    synchronized: bool
 
 
 @dataclass
@@ -777,9 +797,10 @@ def rebuild_history(
     weights: SourceWeights,
     *,
     deviation_entity_id: str | None = None,
+    display_entity_id: str | None = None,
     windows: dict[str, MembershipWindow] | None = None,
 ) -> EnergyState:
-    """Replace both group histories and return the checkpoint for live readings."""
+    """Rebuild the group's recorded readings and return its live checkpoint."""
     history = _read_member_history(recorder, source_ids, weights, windows)
     write_history(
         recorder,
@@ -787,6 +808,7 @@ def rebuild_history(
         history,
         replace=True,
         deviation_entity_id=deviation_entity_id,
+        display_entity_id=display_entity_id,
     )
     return history.state
 
@@ -817,6 +839,216 @@ def deviation_statistics_metadata(entity_id: str) -> StatisticMetaData:
     )
 
 
+def display_id_in_use(recorder: Recorder, entity_id: str) -> bool:
+    """Check a proposed ID before registering a display, including deleted entities."""
+    with recorder.get_session() as session:
+        return (
+            session.scalar(
+                select(StatesMeta.metadata_id).where(StatesMeta.entity_id == entity_id)
+            )
+            is not None
+            or session.scalar(
+                select(StatisticsMeta.id).where(
+                    StatisticsMeta.statistic_id == entity_id
+                )
+            )
+            is not None
+        )
+
+
+def _can_sync_display(
+    recorder: Recorder,
+    session: Session,
+    entity_id: str,
+    history: DisplayHistory | None,
+) -> bool:
+    """Protect unverified history, even if an ID was reused after registration.
+
+    A fresh display can already have live states from its own setup. Only a
+    successful previous sync establishes ownership of earlier backfilled rows.
+    """
+    if history is not None and history.synchronized:
+        return True
+    metadata_id = recorder.states_meta_manager.get(entity_id, session, True)
+    if metadata_id is not None:
+        states = select(States.state_id).where(States.metadata_id == metadata_id)
+        if history is not None:
+            states = states.where(States.last_updated_ts < history.created_at)
+        if session.scalar(states.limit(1)) is not None:
+            return False
+    metadata = recorder.statistics_meta_manager.get(session, entity_id)
+    if metadata is None:
+        return True
+    return not any(
+        session.scalar(
+            select(table.id).where(table.metadata_id == metadata[0]).limit(1)
+        )
+        is not None
+        for table in (Statistics, StatisticsShortTerm)
+    )
+
+
+def sync_energy_display(
+    recorder: Recorder,
+    entity_id: str,
+    display_entity_id: str,
+    *,
+    display_history: DisplayHistory | None = None,
+) -> bool:
+    """Backfill a newly enabled display directly from the group's Recorder rows.
+
+    Run on Recorder's queue after pending states are committed. Share the existing
+    attribute records and copy only the state and statistics rows needed for the
+    display's separate entity ID. Never recalculate member consumption here.
+    Return False if existing history cannot be attributed to this display.
+    """
+    if entity_id == display_entity_id:
+        raise ValueError("The energy display must have its own entity ID")
+    latest_statistics: dict[int, int | None] = {}
+    with recorder.get_session() as session, session.begin():
+        if not _can_sync_display(recorder, session, display_entity_id, display_history):
+            _LOGGER.warning(
+                "Preserving existing Recorder history for %s", display_entity_id
+            )
+            return False
+        ids = recorder.states_meta_manager.get_many(
+            (entity_id, display_entity_id), session, True
+        )
+        source_id = ids[entity_id]
+        display_id = ids[display_entity_id]
+        if display_id is None:
+            raise HomeAssistantError(f"Recorder has not registered {display_entity_id}")
+        if source_id is not None:
+            _clear_states(session, display_id)
+            copy_energy_states(session, source_id, display_id)
+
+        manager = recorder.statistics_meta_manager
+        existing = manager.get_many(
+            session, statistic_ids={entity_id, display_entity_id}
+        )
+        if entity_id in existing:
+            source_meta_id, source_meta = existing[entity_id]
+            _backfill_imported_states(
+                recorder,
+                session,
+                source_id,
+                source_meta_id,
+                source_meta,
+                display_entity_id,
+            )
+            metadata = source_meta | {"statistic_id": display_entity_id}
+            _, target_meta_id = manager.update_or_add(session, metadata, existing)
+            for table in (Statistics, StatisticsShortTerm):
+                session.execute(
+                    delete(table).where(table.metadata_id == target_meta_id)
+                )
+                session.execute(
+                    insert(table).from_select(
+                        ["metadata_id", "start_ts", "state", "sum", "last_reset_ts"],
+                        select(
+                            literal(target_meta_id),
+                            table.start_ts,
+                            table.state,
+                            table.sum,
+                            table.last_reset_ts,
+                        ).where(table.metadata_id == source_meta_id),
+                    )
+                )
+            latest_statistics[target_meta_id] = session.scalar(
+                select(StatisticsShortTerm.id)
+                .where(StatisticsShortTerm.metadata_id == target_meta_id)
+                .order_by(StatisticsShortTerm.start_ts.desc())
+                .limit(1)
+            )
+    _refresh_history_caches(recorder, {display_entity_id}, latest_statistics)
+    return True
+
+
+def copy_energy_states(
+    session: Session,
+    source_id: int,
+    display_id: int,
+    *,
+    interval: tuple[float, float] | None = None,
+) -> None:
+    """Copy retained group states, optionally replacing one outage interval."""
+    readings = select(
+        literal(display_id), States.last_updated_ts, States.state, States.attributes_id
+    ).where(States.metadata_id == source_id, States.state.is_not(None))
+    if interval is not None:
+        start, end = interval
+        if start >= end:
+            return
+        # A reload can leave a different number of unavailable rows on each sensor.
+        # Copy the repaired interval, including its exact timestamps, only once.
+        span = (States.last_updated_ts >= start, States.last_updated_ts < end)
+        stale = session.scalars(
+            select(States.state_id).where(States.metadata_id == display_id, *span)
+        ).all()
+        if stale:
+            session.execute(
+                update(States)
+                .where(States.old_state_id.in_(stale))
+                .values(old_state_id=None)
+            )
+            session.execute(
+                delete(States).where(States.metadata_id == display_id, *span)
+            )
+        readings = readings.where(*span)
+    session.execute(
+        insert(States).from_select(
+            ["metadata_id", "last_updated_ts", "state", "attributes_id"], readings
+        )
+    )
+
+
+def _backfill_imported_states(
+    recorder: Recorder,
+    session: Session,
+    source_id: int | None,
+    statistics_id: int,
+    metadata: StatisticMetaData,
+    display_entity_id: str,
+) -> None:
+    """Cover the retained portion of older imports that only wrote statistics."""
+    unit = metadata["unit_of_measurement"]
+    if unit is None or unit not in EnergyConverter.VALID_UNITS:
+        return
+    since = (dt_util.utcnow() - timedelta(days=recorder.keep_days)).timestamp()
+    first_state = session.scalar(
+        select(func.min(States.last_updated_ts)).where(
+            States.metadata_id == source_id, States.state.is_not(None)
+        )
+    )
+    until = first_state if first_state is not None else dt_util.utcnow().timestamp()
+    if until <= since:
+        return
+
+    samples: dict[float, float] = {}
+    # Prefer five-minute readings when both resolutions end at the same instant.
+    for table in (Statistics, StatisticsShortTerm):
+        offset = table.duration.total_seconds() - _SAMPLE_OFFSET
+        rows = session.execute(
+            select(table.start_ts, table.state).where(
+                table.metadata_id == statistics_id,
+                table.start_ts >= since - offset,
+                table.start_ts < until - offset,
+                table.state.is_not(None),
+            )
+        )
+        for start, state in rows:
+            samples[start + offset] = EnergyConverter.convert(state, unit, _UNIT)
+    if samples:
+        _write_recorded_states(
+            recorder,
+            session,
+            display_entity_id,
+            SensorStateClass.TOTAL,
+            sorted(samples.items()),
+            replace=False,
+        )
+
+
 def write_history(
     recorder: Recorder,
     entity_id: str,
@@ -824,11 +1056,13 @@ def write_history(
     *,
     replace: bool = False,
     deviation_entity_id: str | None = None,
-) -> None:
-    """Commit eligible series together, preserving existing deviation on import."""
+    display_entity_id: str | None = None,
+    display_history: DisplayHistory | None = None,
+) -> bool:
+    """Commit all series together and report whether the display was written."""
     has_readings = bool(history.energy.hourly or history.energy.short_term)
     if not replace and not has_readings:
-        return
+        return False
     if not replace and _last_target_row(recorder, entity_id) is not None:
         raise HomeAssistantError(
             f"{entity_id} acquired Recorder statistics during import"
@@ -851,6 +1085,26 @@ def write_history(
     updated_states: set[str] = set()
     latest_statistics: dict[int, int | None] = {}
     with recorder.get_session() as session, session.begin():
+        display_written = False
+        if display_entity_id is not None and is_entity_recorded(
+            recorder.hass, display_entity_id
+        ):
+            # Only a confirmed rebuild may replace unverified history.
+            if replace or _can_sync_display(
+                recorder, session, display_entity_id, display_history
+            ):
+                targets.append(
+                    (
+                        energy_statistics_metadata(display_entity_id),
+                        SensorStateClass.TOTAL,
+                        history.energy,
+                    )
+                )
+                display_written = True
+            else:
+                _LOGGER.warning(
+                    "Preserving existing Recorder history for %s", display_entity_id
+                )
         manager = recorder.statistics_meta_manager
         existing = manager.get_many(
             session, statistic_ids={meta["statistic_id"] for meta, _, _ in targets}
@@ -862,20 +1116,25 @@ def write_history(
             if (
                 not replace
                 and state_class == SensorStateClass.MEASUREMENT
-                and _has_deviation_history(
+                and _has_previous_history(
                     recorder, session, target_id, metadata_id, series
                 )
             ):
                 continue
-            if replace or (
-                state_class == SensorStateClass.MEASUREMENT and series.samples
-            ):
+            # A display may already have live statistics from its first activation.
+            replace_target = replace or target_id == display_entity_id
+            if replace_target or series.samples:
                 _write_recorded_states(
-                    recorder, session, target_id, state_class, series.samples, replace
+                    recorder,
+                    session,
+                    target_id,
+                    state_class,
+                    series.samples,
+                    replace_target,
                 )
                 updated_states.add(target_id)
 
-            if replace and metadata_id is not None:
+            if replace_target and metadata_id is not None:
                 for table in (Statistics, StatisticsShortTerm):
                     session.execute(
                         delete(table).where(table.metadata_id == metadata_id)
@@ -900,8 +1159,17 @@ def write_history(
                     session, metadata_id, series.hourly, short_term
                 )
 
-    if replace:
-        recorder.states_manager.evict_purged_entity_ids(updated_states)
+    _refresh_history_caches(recorder, updated_states, latest_statistics)
+    return display_written
+
+
+def _refresh_history_caches(
+    recorder: Recorder,
+    updated_states: set[str],
+    latest_statistics: dict[int, int | None],
+) -> None:
+    """Refresh Recorder's state links and latest statistics after commit."""
+    recorder.states_manager.evict_purged_entity_ids(updated_states)
     if latest_statistics:
         cache = get_short_term_statistics_run_cache(recorder.hass)
         for metadata_id, latest_id in latest_statistics.items():
@@ -914,7 +1182,7 @@ def write_history(
             recorder.states_manager.load_from_db(session)
 
 
-def _has_deviation_history(
+def _has_previous_history(
     recorder: Recorder,
     session: Session,
     entity_id: str,
@@ -971,6 +1239,16 @@ def _insert_statistics(
     return recent_rows[-1].id
 
 
+def _clear_states(session: Session, metadata_id: int) -> None:
+    """Remove a target's history without leaving foreign keys to deleted states."""
+    session.execute(
+        update(States)
+        .where(States.metadata_id == metadata_id, States.old_state_id.is_not(None))
+        .values(old_state_id=None)
+    )
+    session.execute(delete(States).where(States.metadata_id == metadata_id))
+
+
 def _write_recorded_states(
     recorder: Recorder,
     session: Session,
@@ -982,14 +1260,7 @@ def _write_recorded_states(
     """Write synthetic kWh states and clear old rows when rebuilding."""
     metadata_id = recorder.states_meta_manager.get(entity_id, session, True)
     if replace and metadata_id is not None:
-        # Clear old-state references before deleting rows on databases with
-        # immediate foreign key checks.
-        session.execute(
-            update(States)
-            .where(States.metadata_id == metadata_id, States.old_state_id.is_not(None))
-            .values(old_state_id=None)
-        )
-        session.execute(delete(States).where(States.metadata_id == metadata_id))
+        _clear_states(session, metadata_id)
     if not samples:
         return
     if metadata_id is None:

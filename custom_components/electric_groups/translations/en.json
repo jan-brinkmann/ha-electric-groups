@@ -35,6 +35,8 @@
           "description": "Add devices or select individual sensors. A device contributes all of its enabled, compatible energy and power sensors.",
           "data": {
             "name": "Group name",
+            "base_device": "Base device (optional)",
+            "show_on_base_device": "Show group sensors on the base device",
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
@@ -44,6 +46,8 @@
             "import_history": "Import energy history"
           },
           "data_description": {
+            "base_device": "The base device always contributes its compatible readings to the sum. It has no membership window.",
+            "show_on_base_device": "Also show the group’s energy and power on the base device’s page. The energy sensor includes the group’s existing energy history.",
             "require_all_on": "When enabled, the group switch shows on only when all its switches and lights are on. Otherwise, a single on entity is enough.",
             "configure_membership": "Set a window for energy, deviation, power and the active device count.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
@@ -55,6 +59,8 @@
           "description": "Add devices or select individual sensors. A device contributes all of its enabled, compatible energy and power sensors.",
           "data": {
             "name": "Group name",
+            "base_device": "Base device (optional)",
+            "show_on_base_device": "Show group sensors on the base device",
             "devices": "Devices",
             "energy_entities": "Energy sensors",
             "power_entities": "Power sensors",
@@ -64,6 +70,8 @@
             "configure_device_detection": "Configure on/off detection"
           },
           "data_description": {
+            "base_device": "The base device always contributes its compatible readings to the sum. It has no membership window.",
+            "show_on_base_device": "Also show the group’s energy and power on the base device’s page. The energy sensor includes the group’s existing energy history.",
             "require_all_on": "When enabled, the group switch shows on only when all its switches and lights are on. Otherwise, a single on entity is enough.",
             "rebuild_history": "Enable this option to apply membership changes to the group’s past energy readings.",
             "configure_membership": "Add, edit or remove membership windows for energy, deviation, power and the active device count.",
@@ -72,7 +80,7 @@
         },
         "membership": {
           "title": "Membership windows",
-          "description": "Add one row per member with a window. Select a start date, an end date or both. A date without a time includes the whole day. A time sets the exact minute of entry or exit in Home Assistant’s time zone. Remove the row to clear the limit.",
+          "description": "Add one row per member with a window. Select a start date, an end date or both. A date without a time includes the whole day. A time sets the exact minute of entry or exit in Home Assistant’s time zone. Remove the row to clear the limit. The base device has permanent membership.",
           "data": {
             "member_windows": "Membership windows"
           }
@@ -87,18 +95,20 @@
         },
         "confirm_rebuild": {
           "title": "Rebuild energy history for {group}",
-          "description": "The existing history and short-term and long-term statistics for group energy and deviation will be permanently deleted. Home Assistant recalculates the histories from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
+          "description": "The existing history and short-term and long-term statistics for group energy and deviation will be permanently deleted. This includes the additional energy sensor on the base device when enabled. Home Assistant recalculates the histories from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
           "data": {
             "confirm_rebuild": "Confirm deletion and rebuild"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy and deviation.",
+        "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy, deviation and the additional energy sensor on the base device when enabled.",
         "rebuild_config_not_saved": "The group settings could not be saved. Try again.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
         "empty_name": "Enter a name for the group.",
+        "base_device_without_sensors": "Choose a base device with at least one compatible energy or power sensor.",
+        "display_requires_base": "Choose a base device or turn off the display on the base device.",
         "invalid_sensor": "Select an enabled sensor with a supported device class and unit.",
         "threshold_requires_member_power": "Choose a power sensor included in the group.",
         "select_membership_member": "Choose a member device.",
@@ -141,9 +151,11 @@
             "configure_membership": "Configure membership windows",
             "configure_device_detection": "Configure on/off detection",
             "base_device": "Base device",
+            "show_on_base_device": "Show group sensors on the base device",
             "import_history": "Import energy history"
           },
           "data_description": {
+            "show_on_base_device": "Also show the group’s energy and power on the base device’s page. The energy sensor includes the group’s existing energy history.",
             "configure_membership": "Set a window for energy, deviation, power and the active device count.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step.",
             "import_history": "Calculate group energy and deviation history from the recorded energy statistics of the selected sources."
@@ -158,11 +170,13 @@
             "energy_entities": "Energy sensors to subtract",
             "power_entities": "Power sensors to subtract",
             "base_device": "Base device",
+            "show_on_base_device": "Show group sensors on the base device",
             "rebuild_history": "Rebuild energy history",
             "configure_membership": "Configure membership windows",
             "configure_device_detection": "Configure on/off detection"
           },
           "data_description": {
+            "show_on_base_device": "Also show the group’s energy and power on the base device’s page. The energy sensor includes the group’s existing energy history.",
             "rebuild_history": "Enable this option to apply membership changes to the group’s past energy readings.",
             "configure_membership": "Add, edit or remove membership windows for energy, deviation, power and the active device count.",
             "configure_device_detection": "Choose on/off entities or a power threshold per device in the next step."
@@ -170,7 +184,7 @@
         },
         "membership": {
           "title": "Membership windows",
-          "description": "Add one row per member with a window. Select a start date, an end date or both. A date without a time includes the whole day. A time sets the exact minute of entry or exit in Home Assistant’s time zone. Remove the row to clear the limit.",
+          "description": "Add one row per member with a window. Select a start date, an end date or both. A date without a time includes the whole day. A time sets the exact minute of entry or exit in Home Assistant’s time zone. Remove the row to clear the limit. The base device has permanent membership.",
           "data": {
             "member_windows": "Membership windows"
           }
@@ -185,14 +199,14 @@
         },
         "confirm_rebuild": {
           "title": "Rebuild energy history for {group}",
-          "description": "The existing history and short-term and long-term statistics for group energy and deviation will be permanently deleted. Home Assistant recalculates the histories from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
+          "description": "The existing history and short-term and long-term statistics for group energy and deviation will be permanently deleted. This includes the additional energy sensor on the base device when enabled. Home Assistant recalculates the histories from the available energy statistics of the selected sources. If no energy statistics are available, recording starts over.",
           "data": {
             "confirm_rebuild": "Confirm deletion and rebuild"
           }
         }
       },
       "error": {
-        "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy and deviation.",
+        "confirm_history_rebuild": "Confirm the deletion of the existing histories for group energy, deviation and the additional energy sensor on the base device when enabled.",
         "rebuild_config_not_saved": "The group settings could not be saved. Try again.",
         "cyclic_group": "This selection makes the group depend on itself.",
         "device_without_sensors": "Choose devices with an enabled switch, light, or compatible energy or power sensor.",
@@ -274,6 +288,12 @@
       },
       "power": {
         "name": "Power"
+      },
+      "base_energy": {
+        "name": "{group} Energy"
+      },
+      "base_power": {
+        "name": "{group} Power"
       },
       "active_devices": {
         "name": "Active devices",

@@ -26,7 +26,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .energy import EnergyGap, EnergyPoint
-from .statistics import energy_statistics_metadata
+from .statistics import copy_energy_states, energy_statistics_metadata
 
 _KWH = UnitOfEnergy.KILO_WATT_HOUR
 _MISSING_STATES = ("", STATE_UNAVAILABLE, STATE_UNKNOWN)
@@ -314,9 +314,16 @@ def _upsert_intervals(
             )
 
 
-def fill_energy_gap(recorder: Recorder, entity_id: str, gap: EnergyGap) -> None:
-    """Commit a gap's retained history and completed statistics together."""
+def fill_energy_gap(
+    recorder: Recorder,
+    entity_id: str,
+    gap: EnergyGap,
+    *,
+    display_entity_id: str | None = None,
+) -> None:
+    """Commit a group's interpolated readings and its display in one transaction."""
     retention = _retention_start(recorder)
+    cache_entries: list[tuple[int, int]] = []
     with recorder.get_session() as session, session.begin():
         metadata_id = recorder.states_meta_manager.get(entity_id, session, True)
         if metadata_id is not None and (
@@ -325,10 +332,40 @@ def fill_energy_gap(recorder: Recorder, entity_id: str, gap: EnergyGap) -> None:
             recovered, end, unit = recovery
             gap = EnergyGap(start=gap["start"], end=end)
             _write_states(session, recovered, gap, unit, retention)
-        # The saved endpoints still suffice for statistics after a purge.
-        cache_entry = _write_statistics(recorder, session, entity_id, gap, retention)
+            if (
+                display_entity_id is not None
+                and (
+                    display_id := recorder.states_meta_manager.get(
+                        display_entity_id, session, True
+                    )
+                )
+                is not None
+            ):
+                session.flush()
+                copy_energy_states(
+                    session,
+                    metadata_id,
+                    display_id,
+                    interval=(
+                        max(gap["start"]["timestamp"], retention),
+                        end["timestamp"],
+                    ),
+                )
 
-    if cache_entry is not None:
+        # The saved endpoints still suffice for statistics after a purge.
+        for target in (entity_id, display_entity_id):
+            if (
+                target is not None
+                and (
+                    cache_entry := _write_statistics(
+                        recorder, session, target, gap, retention
+                    )
+                )
+                is not None
+            ):
+                cache_entries.append(cache_entry)
+
+    for cache_entry in cache_entries:
         get_short_term_statistics_run_cache(
             recorder.hass
         ).set_latest_id_for_metadata_id(*cache_entry)

@@ -11,8 +11,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_MEMBER_WINDOWS
-from .sources import SourceWeights
+from .const import CONF_BASE_DEVICE, CONF_MEMBER_WINDOWS
+from .sources import SourceWeights, base_source_refs
 
 
 class MembershipDates(TypedDict, total=False):
@@ -69,10 +69,11 @@ UNRESTRICTED = MembershipWindow()
 
 
 def device_windows(data: Mapping[str, Any]) -> dict[str, MembershipWindow]:
-    """Resolve the configured local dates once per device."""
+    """Resolve local dates for members, ignoring stale windows on the base."""
     return {
         device_id: MembershipWindow.from_dates(bounds)
         for device_id, bounds in data.get(CONF_MEMBER_WINDOWS, {}).items()
+        if device_id != data.get(CONF_BASE_DEVICE)
     }
 
 
@@ -117,14 +118,15 @@ def source_windows(
     *,
     is_difference: bool,
 ) -> dict[str, MembershipWindow]:
-    """Apply device dates to selected sensors, excluding the difference base."""
+    """Apply device dates to selected sensors, excluding both kinds of base."""
     windows = device_windows(data)
     if not windows:
         return {}
+    base_refs = base_source_refs(data, is_difference=is_difference)
     return {
         ref: windows[entity.device_id]
-        for ref, weight in weights.items()
-        if (not is_difference or weight < 0)
+        for ref in weights
+        if ref not in base_refs
         and (entity := registry.async_get(ref)) is not None
         and entity.device_id in windows
     }

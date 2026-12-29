@@ -90,13 +90,15 @@ class EnergyGap(TypedDict):
 
 
 class EnergyState(TypedDict):
-    """Persist totals, meter checkpoints, completed rebuilds, and outage recovery."""
+    """Persist totals, meter checkpoints, completed history work, and outages."""
 
     total: float
     meters: dict[str, MeterCheckpoint]
     expired_readings: NotRequired[dict[str, MeterCheckpoint]]
     history_imported: bool
     history_rebuild_id: NotRequired[str | None]
+    display_history_id: NotRequired[str]
+    display_history_pending: NotRequired[bool]
     published_total: NotRequired[float | None]
     all_sources_available: NotRequired[bool | None]
     pending_reports: NotRequired[list[str]]
@@ -115,6 +117,8 @@ class EnergyAccumulator:
     expired_readings: dict[str, MeterCheckpoint] = field(default_factory=dict)
     history_imported: bool = False
     history_rebuild_id: str | None = None
+    display_history_id: str | None = None
+    display_history_pending: bool = False
     published_total: float | None = None
     all_sources_available: bool | None = None
     pending_outage_reports: set[str] = field(default_factory=set)
@@ -127,6 +131,8 @@ class EnergyAccumulator:
         self.total = state["total"]
         self.history_imported = state["history_imported"]
         self.history_rebuild_id = state.get("history_rebuild_id")
+        self.display_history_id = state.get("display_history_id")
+        self.display_history_pending = state.get("display_history_pending", False)
         # Older groups published every accumulated change immediately.
         self.published_total = state.get(
             "published_total", self.total if state["meters"] else None
@@ -166,7 +172,7 @@ class EnergyAccumulator:
 
     def snapshot(self) -> EnergyState:
         """Return a consistent checkpoint suitable for storage."""
-        return EnergyState(
+        state = EnergyState(
             total=self.total,
             meters=self.meters.copy(),
             expired_readings=self.expired_readings.copy(),
@@ -181,6 +187,11 @@ class EnergyAccumulator:
             outage=self.outage,
             pending_gaps=self.pending_gaps.copy(),
         )
+        if self.display_history_id is not None:
+            state["display_history_id"] = self.display_history_id
+            if self.display_history_pending:
+                state["display_history_pending"] = True
+        return state
 
     def retain_sources(
         self, weights: SourceWeights, windows: Mapping[str, MembershipWindow]

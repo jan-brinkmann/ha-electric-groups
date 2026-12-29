@@ -26,6 +26,8 @@ CONF_MEMBER_WINDOWS = "member_windows"
 CONF_ON_OFF_ENTITIES = "on_off_entities"
 CONF_POWER_THRESHOLDS = "power_thresholds"
 CONF_BASE_DEVICE = "base_device"
+CONF_BASE_SOURCES = "base_sources"
+CONF_SHOW_ON_BASE_DEVICE = "show_on_base_device"
 CONF_IMPORT_HISTORY = "import_history"
 CONF_REBUILD_HISTORY = "rebuild_history"
 CONF_HISTORY_REBUILD_ID = "history_rebuild_id"
@@ -44,3 +46,5 @@ MEASUREMENTS = {
     SensorDeviceClass.ENERGY: (EnergyConverter, UnitOfEnergy.KILO_WATT_HOUR),
     SensorDeviceClass.POWER: (PowerConverter, UnitOfPower.WATT),
 }
+
+BASE_DISPLAY_KEYS = {kind: f"base_{kind}" for kind in MEASUREMENTS}
