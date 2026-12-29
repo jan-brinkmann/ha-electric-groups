@@ -63,12 +63,12 @@ from .const import (
     CONF_PREVIOUS_POWER_STATISTIC,
     CONF_PREVIOUS_STATISTICS,
     CONF_REBUILD_CONFIG_REVISION,
+    CONF_REBUILD_ENERGY_SOURCES,
     CONF_REBUILD_HISTORY,
     CONF_REQUIRE_ALL_ON,
     CONF_REQUIRE_ALL_SOURCES_DEFAULT,
     CONF_SOURCES,
     CONTINUATION,
-    CONTINUATIONS,
     DOMAIN,
     ENTITY_FIELDS,
     GROUP_DIFFERENCE,
@@ -185,6 +185,8 @@ class MeterFlow(ConfigSubentryFlow):
     """Share dependency checks and durable history requests across meter types."""
 
     group_type: ClassVar[str]
+    _rebuild_data: dict[str, Any]
+    _rebuild_previous_data: Mapping[str, Any]
 
     async def _async_update_group(
         self,
@@ -203,7 +205,15 @@ class MeterFlow(ConfigSubentryFlow):
                 or subentry.data is not previous
             ):
                 return self.async_abort(reason="rebuild_group_changed")
-            if self._async_has_cycle(subentry, data[CONF_SOURCES]):
+            sources = data[CONF_SOURCES]
+            if rebuild and (previous_meters := data.get(CONF_REBUILD_ENERGY_SOURCES)):
+                # Check historical inputs too, including a continuation that
+                # acquired a dependency on this group while the dialog was open.
+                energy = SensorDeviceClass.ENERGY
+                sources = sources | {
+                    energy: sources[energy] | dict.fromkeys(previous_meters, 1)
+                }
+            if self._async_has_cycle(subentry, sources):
                 return self._async_group_save_error(data, rebuild, "cyclic_group")
 
             try:
@@ -225,7 +235,9 @@ class MeterFlow(ConfigSubentryFlow):
                     data[CONF_HISTORY_REBUILD_ID] = rebuild_id
                 if revision:
                     data[CONF_REBUILD_CONFIG_REVISION] = revision
-                if (rebuild or revision) and data != latest:
+                # Meter changes also carry a durable request, even without a
+                # separate confirmation to replace the entire energy history.
+                if (data.get(CONF_HISTORY_REBUILD_ID) or revision) and data != latest:
                     # Save later edits so recovery cannot restore a cancelled request.
                     data[CONF_REBUILD_CONFIG_REVISION] = revision + 1
                     await async_save_rebuild_configs(
@@ -247,12 +259,43 @@ class MeterFlow(ConfigSubentryFlow):
                 subentry,
                 title=data[CONF_NAME],
                 data=data,
-                reason=(
-                    "history_rebuild_scheduled"
-                    if rebuild and self.group_type not in CONTINUATIONS
-                    else UNDEFINED
-                ),
+                reason="history_rebuild_scheduled" if rebuild else UNDEFINED,
             )
+
+    async def async_step_confirm_rebuild(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Save the new selections and queue a rebuild after explicit consent."""
+        if user_input is not None and user_input[_CONF_CONFIRM_REBUILD]:
+            data = self._rebuild_data | {CONF_HISTORY_REBUILD_ID: uuid4().hex}
+            return await shield(
+                self.hass.async_create_task(
+                    self._async_update_group(
+                        self._get_reconfigure_subentry(),
+                        self._rebuild_previous_data,
+                        data,
+                        rebuild=True,
+                    ),
+                    "save Electric Groups rebuild request",
+                )
+            )
+        return self._async_show_rebuild_confirmation(
+            {"base": "confirm_history_rebuild"} if user_input is not None else {}
+        )
+
+    @callback
+    def _async_show_rebuild_confirmation(
+        self, errors: dict[str, str]
+    ) -> SubentryFlowResult:
+        """Warn about deleted data and require a separate confirmation."""
+        return self.async_show_form(
+            step_id="confirm_rebuild",
+            data_schema=prob.Schema(
+                {prob.Required(_CONF_CONFIRM_REBUILD, default=False): BooleanSelector()}
+            ),
+            errors=errors,
+            description_placeholders={"group": self._rebuild_data[CONF_NAME]},
+        )
 
     @abstractmethod
     def _async_schema(self, existing: Mapping[str, Any], creating: bool) -> prob.Schema:
@@ -262,7 +305,9 @@ class MeterFlow(ConfigSubentryFlow):
     def _async_group_save_error(
         self, data: dict[str, Any], rebuild: bool, error: str
     ) -> SubentryFlowResult:
-        """Return to the selection form when a save can be retried."""
+        """Return to the active step when a save can be retried."""
+        if rebuild:
+            return self._async_show_rebuild_confirmation({"base": error})
         return self.async_show_form(
             step_id=SOURCE_RECONFIGURE,
             data_schema=self._async_schema(data, creating=False),
@@ -316,17 +361,6 @@ class GroupFlow(MeterFlow):
 
     _detection_draft: dict[str, Any]
     _detection_rebuild_from: Mapping[str, Any] | None
-    _rebuild_data: dict[str, Any]
-    _rebuild_previous_data: Mapping[str, Any]
-
-    @callback
-    def _async_group_save_error(
-        self, data: dict[str, Any], rebuild: bool, error: str
-    ) -> SubentryFlowResult:
-        """Keep a confirmed rebuild on its confirmation step when retrying."""
-        if rebuild:
-            return self._async_show_rebuild_confirmation({"base": error})
-        return super()._async_group_save_error(data, rebuild, error)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -398,41 +432,6 @@ class GroupFlow(MeterFlow):
                 return await self._async_save_group(data, subentry, rebuild=rebuild)
         return self._async_detection_form(
             members, power_entities, on_off_entities, errors, user_input=user_input
-        )
-
-    async def async_step_confirm_rebuild(
-        self, user_input: dict[str, Any] | None = None
-    ) -> SubentryFlowResult:
-        """Save the new selections and queue a rebuild after explicit consent."""
-        if user_input is not None and user_input[_CONF_CONFIRM_REBUILD]:
-            data = self._rebuild_data | {CONF_HISTORY_REBUILD_ID: uuid4().hex}
-            return await shield(
-                self.hass.async_create_task(
-                    self._async_update_group(
-                        self._get_reconfigure_subentry(),
-                        self._rebuild_previous_data,
-                        data,
-                        rebuild=True,
-                    ),
-                    "save Electric Groups rebuild request",
-                )
-            )
-        return self._async_show_rebuild_confirmation(
-            {"base": "confirm_history_rebuild"} if user_input is not None else {}
-        )
-
-    @callback
-    def _async_show_rebuild_confirmation(
-        self, errors: dict[str, str]
-    ) -> SubentryFlowResult:
-        """Warn about deleted data and require a separate confirmation."""
-        return self.async_show_form(
-            step_id="confirm_rebuild",
-            data_schema=prob.Schema(
-                {prob.Required(_CONF_CONFIRM_REBUILD, default=False): BooleanSelector()}
-            ),
-            errors=errors,
-            description_placeholders={"group": self._rebuild_data[CONF_NAME]},
         )
 
     async def _async_form(
@@ -973,7 +972,7 @@ class ContinuationFlow(MeterFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Keep the output IDs and select the next device's sensors."""
+        """Keep the output IDs while changing meters or rebuilding energy."""
         return await self._async_form(user_input, self._get_reconfigure_subentry())
 
     @callback
@@ -1019,6 +1018,10 @@ class ContinuationFlow(MeterFlow):
                 suggested[field] = er.async_resolve_entity_id(
                     registry, next(iter(refs))
                 )
+        if not creating and sources.get(SensorDeviceClass.ENERGY):
+            schema[prob.Optional(CONF_REBUILD_HISTORY, default=False)] = (
+                BooleanSelector()
+            )
         return self.add_suggested_values_to_schema(prob.Schema(schema), suggested)
 
     async def _async_form(
@@ -1032,14 +1035,23 @@ class ContinuationFlow(MeterFlow):
             if not errors:
                 if subentry is None:
                     return self.async_create_entry(title=data[CONF_NAME], data=data)
-                changing = data[CONF_SOURCES] != previous[CONF_SOURCES]
-                if error := self._async_edit_error(subentry, changing):
+                rebuild = user_input.get(CONF_REBUILD_HISTORY, False)
+                if error := self._async_edit_error(
+                    subentry, data[CONF_SOURCES], rebuild
+                ):
                     errors["base"] = error
+                elif rebuild:
+                    if error := await self._async_prepare_rebuild(data, previous):
+                        errors[CONF_REBUILD_HISTORY] = error
+                    else:
+                        self._rebuild_data = data
+                        self._rebuild_previous_data = previous
+                        return self._async_show_rebuild_confirmation({})
                 else:
                     return await shield(
                         self.hass.async_create_task(
                             self._async_update_group(
-                                subentry, previous, data, rebuild=changing
+                                subentry, previous, data, rebuild=False
                             ),
                             "save Electric Groups continuation",
                         )
@@ -1053,15 +1065,26 @@ class ContinuationFlow(MeterFlow):
         )
 
     @callback
-    def _async_edit_error(self, subentry: ConfigSubentry, changing: bool) -> str | None:
+    def _async_edit_error(
+        self,
+        subentry: ConfigSubentry,
+        sources: dict[SensorDeviceClass, SourceWeights],
+        rebuild: bool,
+    ) -> str | None:
         """Check Recorder filters and the status of the previous import."""
+        previous = subentry.data[CONF_SOURCES]
         if not all(
             self._async_can_record(subentry.subentry_id, kind)
-            for kind, weights in subentry.data[CONF_SOURCES].items()
+            for kind, weights in sources.items()
             if weights
+            and (
+                not rebuild
+                or kind == SensorDeviceClass.ENERGY
+                or weights != previous[kind]
+            )
         ):
             return "history_requires_recorded_sensor"
-        if changing:
+        if rebuild or sources != previous:
             state = self._get_entry().runtime_data.states.get(subentry.subentry_id)
             if (
                 state is None
@@ -1070,6 +1093,36 @@ class ContinuationFlow(MeterFlow):
                 != subentry.data.get(CONF_HISTORY_REBUILD_ID)
             ):
                 return "history_pending"
+        return None
+
+    async def _async_prepare_rebuild(
+        self, data: dict[str, Any], previous: Mapping[str, Any]
+    ) -> str | None:
+        """Freeze the former energy statistic IDs for a confirmed rebuild."""
+        energy = SensorDeviceClass.ENERGY
+        history = continuation_meters(self.hass, data, self.group_type)
+        meters = history.get(energy, ())
+        # A newly selected meter extends the list, but cannot fill a gap
+        # left by an older configuration that lost its original predecessor.
+        changing_energy = data[CONF_SOURCES][energy] != previous[CONF_SOURCES][energy]
+        if len(meters) < 2 or (changing_energy and len(meters) == 2):
+            return "rebuild_requires_previous_meter"
+        # A returning meter may already be part of the list. Count it once.
+        statistics = dict.fromkeys(meter["entity_id"] for meter in meters[:-1])
+        statistics.pop(meters[-1]["entity_id"], None)
+        if not statistics or None in statistics:
+            return "rebuild_requires_previous_meter"
+        for statistic in statistics:
+            if not await self._async_has_history(statistic, energy):
+                return "rebuild_missing_statistics"
+        data[CONF_METER_HISTORY] = history
+        data[CONF_REBUILD_ENERGY_SOURCES] = list(statistics)
+        data[CONF_CHANGED_METERS] = [
+            kind
+            for kind in MEASUREMENTS
+            if kind == energy
+            or data[CONF_SOURCES][kind] != previous[CONF_SOURCES][kind]
+        ]
         return None
 
     @callback

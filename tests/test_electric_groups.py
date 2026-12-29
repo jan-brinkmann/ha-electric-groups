@@ -3831,6 +3831,172 @@ async def test_continuation_previous_meter_removed(
     assert (await ws.receive_json())["result"] == {"sensor.old_energy": 5}
 
 
+@pytest.mark.parametrize(
+    ("paired", "interrupt"),
+    [(False, None), (True, None), (True, "before_commit"), (True, "after_commit")],
+)
+async def test_rebuild_continuation_energy_history(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    freezer: FrozenDateTimeFactory,
+    paired: bool,
+    interrupt: str | None,
+) -> None:
+    """Rebuild from the original sums and retain only the current live baseline."""
+    now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    start = now - timedelta(hours=3)
+    stale = start - timedelta(hours=1)
+    freezer.move_to(now + timedelta(minutes=1))
+    await hass.async_start()
+    do_adhoc_statistics(hass, start=now - timedelta(minutes=5))
+    old, first, second = "sensor.retired", "sensor.first", "sensor.second"
+    target, power = "sensor.laundry_energy", "sensor.laundry_power"
+    register_meter_device(hass, "First", "first", "first_power")
+    set_energy(hass, first, 101)
+    set_power(hass, "sensor.first_power", 80)
+    for source, offset, state, total in (
+        (old, 0, None, 20),
+        (first, 1, 100, 3),
+        (second, 2, 40, 5),
+    ):
+        for table in (Statistics, StatisticsShortTerm):
+            interval = start + timedelta(hours=offset)
+            if table is StatisticsShortTerm:
+                interval += timedelta(minutes=55)
+            recorder_mock.async_import_statistics(
+                energy_statistics_metadata(source),
+                [StatisticData(start=interval, state=state, sum=total)],
+                table,
+            )
+    recorder_mock.async_import_statistics(
+        power_statistics_metadata("sensor.retired_power"),
+        [StatisticData(start=start, mean=50, min=20, max=60)],
+        Statistics,
+    )
+    await async_wait_recording_done(hass)
+    entry = await create_integration(hass)
+    current = {CONF_NAME: "Laundry", CONF_CURRENT_ENERGY_METER: first}
+    selection = current | {CONF_PREVIOUS_ENERGY_STATISTIC: old}
+    if paired:
+        selection.update(
+            {
+                CONF_PREVIOUS_POWER_STATISTIC: "sensor.retired_power",
+                CONF_CURRENT_POWER_METER: "sensor.first_power",
+            }
+        )
+    result = await submit_group(hass, entry, CONTINUATION, selection)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    (group,) = entry.subentries.values()
+    manager = hass.config_entries.subentries
+    assert_value(hass, target, 24)
+    if paired:
+        register_meter_device(hass, "Second", "second", "second_power")
+        set_energy(hass, second, 42)
+        set_power(hass, "sensor.second_power", 65)
+        current.update(
+            {
+                CONF_CURRENT_ENERGY_METER: second,
+                CONF_CURRENT_POWER_METER: "sensor.second_power",
+            }
+        )
+        form = await manager.async_init(
+            (entry.entry_id, CONTINUATION),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        result = await manager.async_configure(form["flow_id"], current)
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        er.async_get(hass).async_remove(first)
+        await hass.async_block_till_done()
+        assert_value(hass, power, 65)
+    for table in (Statistics, StatisticsShortTerm):
+        recorder_mock.async_import_statistics(
+            energy_statistics_metadata(target),
+            [StatisticData(start=stale, state=99, sum=99)],
+            table,
+        )
+    await async_wait_recording_done(hass)
+    freezer.move_to(now + timedelta(minutes=2))
+    original = group.data
+    original_value = hass.states.get(target).state
+    tracked = {target, old, first, second, power}
+
+    async def statistics(period: str) -> dict:
+        """Read all the original meters, the continued energy and the power series."""
+        return await hass.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            stale,
+            None,
+            tracked,
+            period,
+            None,
+            {"sum", "state", "mean", "min", "max"},
+        )
+
+    before = {period: await statistics(period) for period in ("hour", "5minute")}
+    flow_id = await start_history_rebuild(hass, entry, group, current)
+    declined = await manager.async_configure(flow_id, {"confirm_rebuild": False})
+    assert declined["errors"] == {"base": "confirm_history_rebuild"}
+    assert group.data is original
+    assert hass.states.get(target).state == original_value
+    assert await statistics("hour") == before["hour"]
+
+    def interrupt_write(recorder: Recorder, *args, **kwargs) -> None:
+        """Simulate a failed transaction or a restart after its commit."""
+        if interrupt == "before_commit":
+            with patch.object(
+                StatisticsShortTerm, "from_stats", side_effect=SQLAlchemyError
+            ):
+                write_history(recorder, *args, **kwargs)
+        else:
+            write_history(recorder, *args, **kwargs)
+            raise HomeAssistantError("Interrupted after the energy rebuild")
+
+    with patch.object(
+        sensor, "write_history", interrupt_write if interrupt else write_history
+    ):
+        result = await manager.async_configure(flow_id, {"confirm_rebuild": True})
+        assert result["reason"] == "history_rebuild_scheduled"
+        await hass.async_block_till_done()
+    if paired:
+        assert_value(hass, power, 65)
+    if interrupt:
+        assert_unavailable(hass, target)
+        if interrupt == "before_commit":
+            assert await statistics("hour") == before["hour"]
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    expected = [20, 23, 28] if paired else [20, 23]
+    for period in ("hour", "5minute"):
+        rows = await statistics(period)
+        rebuilt = rows.pop(target)
+        sums = [row["sum"] for row in rebuilt]
+        assert sums == (expected if period == "hour" else [*expected, expected[-1]])
+        starts = [row["start"] for row in rebuilt]
+        assert starts == sorted(set(starts))
+        assert rows == {
+            key: values for key, values in before[period].items() if key != target
+        }
+    states = await hass.async_add_executor_job(
+        get_significant_states, hass, stale, now, [target]
+    )
+    assert [float(state.state) for state in states[target]] == expected
+    live = 30 if paired else 24
+    assert_value(hass, target, live)
+    set_energy(hass, old, 400)
+    if paired:
+        set_energy(hass, first, 500)
+    assert_value(hass, target, live)
+    set_energy(hass, second if paired else first, 43 if paired else 102)
+    assert_value(hass, target, live + 1)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert_value(hass, target, live + 1)
+    if paired:
+        assert_value(hass, power, 65)
+
+
 async def test_continuation_rejects_source_as_output(
     recorder_mock: Recorder, hass: HomeAssistant
 ) -> None:
@@ -4187,6 +4353,7 @@ async def test_single_measurement_continuation(
         (entry.entry_id, CONTINUATION),
         context={"source": "reconfigure", "subentry_id": group.subentry_id},
     )
+    assert (CONF_REBUILD_HISTORY in form["data_schema"].schema) == energy
     field = CONF_CURRENT_ENERGY_METER if energy else CONF_CURRENT_POWER_METER
     result = await manager.async_configure(
         form["flow_id"], {CONF_NAME: "Laundry", field: f"sensor.next_{kind}"}
@@ -4213,6 +4380,25 @@ async def test_single_measurement_continuation(
         {"sum", "mean"},
     )
     assert rows[target][0]["sum" if energy else "mean"] == (20 if energy else 50)
+    if energy and extra is None:
+        # The intermediate meter never had statistics. Its live consumption
+        # cannot safely be discarded by rebuilding from the other sources.
+        original_data = group.data
+        form = await manager.async_init(
+            (entry.entry_id, CONTINUATION),
+            context={"source": "reconfigure", "subentry_id": group.subentry_id},
+        )
+        result = await manager.async_configure(
+            form["flow_id"],
+            {
+                CONF_NAME: "Laundry",
+                CONF_CURRENT_ENERGY_METER: "sensor.next_energy",
+                CONF_REBUILD_HISTORY: True,
+            },
+        )
+        assert result["errors"] == {CONF_REBUILD_HISTORY: "rebuild_missing_statistics"}
+        assert group.data is original_data
+        assert_value(hass, target, 22)
 
 
 async def test_continuation_device_selection(
@@ -4275,10 +4461,11 @@ async def test_continuation_device_selection(
     assert_value(hass, "sensor.laundry_energy", 22)
 
 
+@pytest.mark.parametrize("rebuild", [False, True])
 async def test_continuation_validates_pair(
-    recorder_mock: Recorder, hass: HomeAssistant
+    recorder_mock: Recorder, hass: HomeAssistant, rebuild: bool
 ) -> None:
-    """Reject energy statistics, device-less sources, and feedback loops."""
+    """Validate sources and optionally rebuild energy while switching power."""
     await hass.async_start()
     start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
     start -= timedelta(hours=1)
@@ -4355,14 +4542,23 @@ async def test_continuation_validates_pair(
             CONF_NAME: group.title,
             CONF_CURRENT_ENERGY_METER: "sensor.live_energy",
             CONF_CURRENT_POWER_METER: "sensor.other_channel",
+            CONF_REBUILD_HISTORY: rebuild,
         },
     )
-    assert result["reason"] == "reconfigure_successful"
+    if rebuild:
+        assert result["step_id"] == "confirm_rebuild"
+        result = await manager.async_configure(
+            form["flow_id"], {"confirm_rebuild": True}
+        )
+        assert result["reason"] == "history_rebuild_scheduled"
+    else:
+        assert result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
     assert_value(hass, "sensor.load_power", 45)
-    assert_value(hass, "sensor.load_energy", 32)
+    baseline = 30 if rebuild else 32
+    assert_value(hass, "sensor.load_energy", baseline)
     set_energy(hass, "sensor.live_energy", 903)
-    assert_value(hass, "sensor.load_energy", 33)
+    assert_value(hass, "sensor.load_energy", baseline + 1)
 
 
 @pytest.mark.parametrize("legacy_type", LEGACY_CONTINUATIONS)

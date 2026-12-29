@@ -179,6 +179,10 @@ Wenn ein als Mitglied ausgewähltes Gerät neue kompatible Sensoren bekommt, spe
 
 Aktiviere beim Bearbeiten einer Summen- oder Differenzgruppe **Energiehistorie neu aufbauen**. Das geht auch beim Hinzufügen oder Entfernen von Mitgliedern. Bestätige im anschließenden Dialog das Löschen der bisherigen Verläufe. Die Integration ersetzt die Verläufe und Kurz- und Langzeitstatistiken für Gruppenenergie und Abweichung durch neu berechnete Werte aus den aufgezeichneten Energiestatistiken der gewählten Quellen. Daraus berechnet sie auch den Startwert für die laufende Verbrauchserfassung. Sind keine Energiestatistiken verfügbar, beginnt die Aufzeichnung neu.
 
+Bei einer **Fortführung** mit Energiesensor findest du dieselbe Option unter **Energie- und Leistungshistorie bearbeiten**. Prüfe zuerst die Zähler in der Ansicht **Gruppenmitglieder**. Nach deiner Bestätigung ersetzt Electric Groups den Verlauf und die Kurz- und Langzeitstatistiken des fortgeführten Energiesensors durch die neu berechneten Werte aller hinterlegten Zähler. Die Entitäts-ID bleibt erhalten. Der Neuaufbau betrifft ausschließlich die Energiehistorie der Fortführung.
+
+Für jeden früheren Zähler muss eine Energiestatistik im Recorder vorliegen. Fehlt eine davon, bricht Electric Groups den Neuaufbau vor dem Löschen ab. Hat der aktuelle Zähler noch keine Statistik, dient sein erster verfügbarer Messwert als Ausgangspunkt für die weitere Verbrauchserfassung.
+
 ## Energie und Leistung
 
 Der **Leistungssensor** zeigt die aktuelle Leistung in W. Der **Energiesensor** berechnet den Verbrauch in kWh aus den Änderungen der Zählerstände. Ohne Historienimport beginnt der Gruppenverbrauch bei 0 kWh.

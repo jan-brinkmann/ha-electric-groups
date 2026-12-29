@@ -118,15 +118,15 @@ def combine_statistics(
     weights: SourceWeights,
     *,
     state_since: float | None = None,
-    historical_ref: str | None = None,
+    historical_refs: frozenset[str] = frozenset(),
 ) -> History:
     """Combine sums and compare contemporaneous meter readings at interval ends.
 
     Energy carries forward the last known consumption sum. Deviation requires a
     valid reading for every configured source in the interval being compared.
-    A historical statistic contributes only its sum, even without a meter state.
+    Historical statistics contribute only their sums, even without meter states.
     """
-    result = History(continuation=historical_ref is not None)
+    result = History(continuation=bool(historical_refs))
     events: dict[float, dict[str, RecordedReading]] = {}
     latest: dict[str, RecordedReading] = {}
     deviation_samples = result.deviation.samples
@@ -147,9 +147,9 @@ def combine_statistics(
                 if total is None or not isfinite(total):
                     continue
                 reading = None
-                if ref != historical_ref and value is not None and isfinite(value):
+                if ref not in historical_refs and value is not None and isfinite(value):
                     reading = Reading(value, row.get("last_reset"))
-                if reading is None and historical_ref is None:
+                if reading is None and not historical_refs:
                     continue
                 end = row["start"] + duration
                 interval_readings.setdefault(end, {})[ref] = RecordedReading(
@@ -183,7 +183,7 @@ def combine_statistics(
                         if row.reading is not None
                     ),
                 )
-                if historical_ref is None and compared_readings.keys() == weights.keys()
+                if not historical_refs and compared_readings.keys() == weights.keys()
                 else None
             )
             if emit_statistic:
@@ -472,10 +472,28 @@ def prepare_history(
     *,
     previous_statistic: str | None = None,
     replacement: bool = False,
+    rebuild_sources: frozenset[str] = frozenset(),
 ) -> History | None:
-    """Prepare an import, using the output as the baseline only on replacement."""
+    """Prepare an import, a replacement, or a full rebuild from original meters."""
     if entity_id in source_ids.values() or previous_statistic == entity_id:
         raise HomeAssistantError(f"{entity_id} cannot be both a source and an output")
+    if rebuild_sources:
+        if not source_ids or source_ids.keys() != weights.keys():
+            raise HomeAssistantError("Continuation rebuild needs the current meter")
+        if entity_id in rebuild_sources or not rebuild_sources.isdisjoint(
+            source_ids.values()
+        ):
+            raise HomeAssistantError(
+                "Continuation rebuild needs distinct energy sources"
+            )
+        # A rebuild must ignore even a matching output checkpoint. The original
+        # statistics may have been corrected without changing their final sum.
+        return _read_member_history(
+            recorder,
+            source_ids | {statistic: statistic for statistic in rebuild_sources},
+            weights | dict.fromkeys(rebuild_sources, 1),
+            historical_refs=rebuild_sources,
+        )
     if replacement:
         if previous_statistic is not None:
             raise HomeAssistantError("A replacement must use the output's own history")
@@ -502,7 +520,7 @@ def prepare_history(
         recorder,
         source_ids | {previous_statistic: previous_statistic},
         weights | {previous_statistic: 1},
-        historical_ref=previous_statistic,
+        historical_refs=frozenset({previous_statistic}),
     )
     if replacement and pending is not None and row is not None:
         # A replacement can happen before Recorder compiles the last live change.
@@ -612,7 +630,7 @@ def _read_member_history(
     source_ids: dict[str, str],
     weights: SourceWeights,
     *,
-    historical_ref: str | None = None,
+    historical_refs: frozenset[str] = frozenset(),
 ) -> History:
     """Build both series through Recorder's latest completed statistics run."""
     refs_by_id = {entity_id: ref for ref, entity_id in source_ids.items()}
@@ -622,12 +640,13 @@ def _read_member_history(
             recorder, set(refs_by_id), SensorDeviceClass.ENERGY
         )
     ]
-    if historical_ref is not None and not any(
-        (total := row.get("sum")) is not None and isfinite(total)
-        for period_rows in series
-        for row in period_rows.get(historical_ref, ())
-    ):
-        raise HomeAssistantError(f"No recorded energy history for {historical_ref}")
+    for ref in historical_refs:
+        if not any(
+            (total := row.get("sum")) is not None and isfinite(total)
+            for period_rows in series
+            for row in period_rows.get(ref, ())
+        ):
+            raise HomeAssistantError(f"No recorded energy history for {ref}")
     if not series:
         return History(source_ids=frozenset(refs_by_id))
     retention_start = dt_util.utcnow() - timedelta(days=recorder.keep_days)
@@ -636,7 +655,7 @@ def _read_member_history(
         series[1],
         weights,
         state_since=retention_start.timestamp(),
-        historical_ref=historical_ref,
+        historical_refs=historical_refs,
     )
     history.source_ids = frozenset(refs_by_id)
     return history

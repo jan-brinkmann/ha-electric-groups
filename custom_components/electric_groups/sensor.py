@@ -63,6 +63,7 @@ from .const import (
     CONF_IMPORT_HISTORY,
     CONF_PREVIOUS_STATISTIC,
     CONF_PREVIOUS_STATISTICS,
+    CONF_REBUILD_ENERGY_SOURCES,
     CONF_SOURCES,
     CONTINUATIONS,
     DEVIATION,
@@ -597,6 +598,9 @@ class HistorySensor[CheckpointT: HistoryState](GroupSensor):
         super().__init__(group, device_info, kind, entry.runtime_data)
         self._entry = entry
         self._changed_meters = group.data.get(CONF_CHANGED_METERS, MEASUREMENTS)
+        self._rebuild_sources = frozenset(
+            group.data.get(CONF_REBUILD_ENERGY_SOURCES, ())
+        )
         self._history_task: Task[None] | None = None
         self._rebuild_task: Task[CheckpointT | None] | None = None
         self._cancel_retry: Callable[[], None] | None = None
@@ -620,6 +624,11 @@ class HistorySensor[CheckpointT: HistoryState](GroupSensor):
                 and (stored is None or not stored["history_imported"])
             )
         )
+        if self._rebuild_sources and kind not in self._changed_meters:
+            # The energy sensor owns the shared checkpoint. Keep an unchanged
+            # power sensor live throughout the energy-only rebuild.
+            self._pending_rebuild_id = None
+            self._waiting_for_history = False
 
     async def async_added_to_hass(self) -> None:
         """Start the import once Recorder can process history jobs."""
@@ -800,7 +809,7 @@ class GroupEnergySensor(HistorySensor[EnergyState]):
         self._accumulator.history_imported = True
         self._async_refresh(publish=True)
         self._storage.async_update(self._group_id, self._accumulator.snapshot())
-        if self._power is not None:
+        if self._power is not None and self._power._waiting_for_history:
             self._power.async_finish_pair()
 
     @property
@@ -1155,7 +1164,7 @@ class GroupEnergySensor(HistorySensor[EnergyState]):
         self, recorder: Recorder, *, replacement: str | None = None
     ) -> EnergyState | None:
         """Persist the checkpoint before importing or extending a recorded series."""
-        if self._power is not None:
+        if self._power is not None and self._power._waiting_for_history:
             return await self._async_pair_history(recorder, self._power, replacement)
         entity_id = self.entity_id
         pending = cast(EnergyState | None, self._storage.states.get(self._group_id))
@@ -1170,6 +1179,7 @@ class GroupEnergySensor(HistorySensor[EnergyState]):
                 pending=pending,
                 previous_statistic=self._previous_statistic,
                 replacement=replacement is not None,
+                rebuild_sources=self._rebuild_sources,
             ),
         )
         if history is not None:
@@ -1245,6 +1255,7 @@ class GroupEnergySensor(HistorySensor[EnergyState]):
                     pending,
                     previous_statistic=self._previous_statistic,
                     replacement=self._previous_statistic is None,
+                    rebuild_sources=self._rebuild_sources,
                 )
             if SensorDeviceClass.POWER in self._changed_meters:
                 power_history = prepare_power_history(
@@ -1282,7 +1293,7 @@ class GroupEnergySensor(HistorySensor[EnergyState]):
                 instance,
                 entity_id,
                 history or History(continuation=True),
-                replace=self._previous_statistic is None,
+                replace=bool(self._rebuild_sources) or self._previous_statistic is None,
                 power=power_history,
             )
             return True

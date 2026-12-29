@@ -179,6 +179,10 @@ If a device you selected as a member gains compatible sensors, save the group ag
 
 When editing a sum or difference group, turn on **Rebuild energy history**. You can do this while adding or removing members. In the next dialog, confirm the deletion of the existing histories. The integration replaces the histories and short-term and long-term statistics for group energy and deviation with values recalculated from the recorded energy statistics of the selected sources. It uses those readings to set the starting point for live consumption. If no energy statistics are available, recording starts over.
 
+For a **continuation** with an energy sensor, open **Edit energy and power history** to find the same option. First check the meters in **Group members**. After you confirm, Electric Groups replaces the continued energy sensor's history and short- and long-term statistics with values recalculated from all listed meters. The sensor keeps its entity ID. The rebuild affects only the continuation's energy history.
+
+Recorder must have energy statistics for each previous meter. If any are missing, Electric Groups stops before deleting the existing history. If the current meter has no statistics yet, its first available reading sets the baseline for future consumption.
+
 ## Energy and power
 
 The **power sensor** shows current power in W. The **energy sensor** calculates consumption in kWh from changes in meter readings. Without a history import, the group starts at 0 kWh.

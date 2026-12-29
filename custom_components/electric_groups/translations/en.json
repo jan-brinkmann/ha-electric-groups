@@ -141,12 +141,21 @@
             "previous_energy_statistic": "Previous energy statistic",
             "previous_power_statistic": "Previous power statistic",
             "current_energy_meter": "Current device's energy sensor",
-            "current_power_meter": "Current device's power sensor"
+            "current_power_meter": "Current device's power sensor",
+            "rebuild_history": "Rebuild energy history"
           },
           "data_description": {
             "previous_device": "Choose the previous device for the members overview. If it has been removed, select its previous statistic.",
             "previous_energy_statistic": "For a measurement you already track, this only updates the overview.",
-            "previous_power_statistic": "For a measurement you already track, this only updates the overview."
+            "previous_power_statistic": "For a measurement you already track, this only updates the overview.",
+            "rebuild_history": "Recalculate consumption from the previous and current energy sensors. The next step explains the effect and asks for confirmation."
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Rebuild energy history for {group}",
+          "description": "The continued energy sensor’s existing history and short- and long-term statistics will be deleted permanently. Electric Groups rebuilds them from the recorded energy statistics of the previous and current meters. Check the sources in the members overview before confirming.",
+          "data": {
+            "confirm_rebuild": "Confirm deletion and rebuild"
           }
         }
       },
@@ -164,10 +173,14 @@
         "invalid_device": "Select a device with a compatible energy or power sensor.",
         "no_matching_meters": "Select two devices with at least one measurement in common or a previous statistic and a matching current sensor.",
         "multiple_meters": "This device has several matching sensors. Select the one you want to use.",
-        "missing_meter": "Select the matching statistic or sensor for this measurement."
+        "missing_meter": "Select the matching statistic or sensor for this measurement.",
+        "confirm_history_rebuild": "Confirm deletion and rebuilding of the energy history.",
+        "rebuild_requires_previous_meter": "Add the previous device or its energy statistic to the members overview.",
+        "rebuild_missing_statistics": "Recorder has no energy statistics for at least one previous meter. The existing history is preserved."
       },
       "abort": {
-        "rebuild_group_changed": "The settings have changed. Open the dialog again."
+        "rebuild_group_changed": "The settings have changed. Open the dialog again.",
+        "history_rebuild_scheduled": "The energy history rebuild has been scheduled."
       }
     },
     "energy_continuation": {
@@ -186,12 +199,21 @@
             "previous_energy_statistic": "Previous energy statistic",
             "previous_power_statistic": "Previous power statistic",
             "current_energy_meter": "Current device's energy sensor",
-            "current_power_meter": "Current device's power sensor"
+            "current_power_meter": "Current device's power sensor",
+            "rebuild_history": "Rebuild energy history"
           },
           "data_description": {
             "previous_device": "Choose the previous device for the members overview. If it has been removed, select its previous statistic.",
             "previous_energy_statistic": "For a measurement you already track, this only updates the overview.",
-            "previous_power_statistic": "For a measurement you already track, this only updates the overview."
+            "previous_power_statistic": "For a measurement you already track, this only updates the overview.",
+            "rebuild_history": "Recalculate consumption from the previous and current energy sensors. The next step explains the effect and asks for confirmation."
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Rebuild energy history for {group}",
+          "description": "The continued energy sensor’s existing history and short- and long-term statistics will be deleted permanently. Electric Groups rebuilds them from the recorded energy statistics of the previous and current meters. Check the sources in the members overview before confirming.",
+          "data": {
+            "confirm_rebuild": "Confirm deletion and rebuild"
           }
         }
       },
@@ -209,11 +231,15 @@
         "invalid_device": "Select a device with a compatible energy or power sensor.",
         "no_matching_meters": "Select two devices with at least one measurement in common or a previous statistic and a matching current sensor.",
         "multiple_meters": "This device has several matching sensors. Select the one you want to use.",
-        "missing_meter": "Select the matching statistic or sensor for this measurement."
+        "missing_meter": "Select the matching statistic or sensor for this measurement.",
+        "confirm_history_rebuild": "Confirm deletion and rebuilding of the energy history.",
+        "rebuild_requires_previous_meter": "Add the previous device or its energy statistic to the members overview.",
+        "rebuild_missing_statistics": "Recorder has no energy statistics for at least one previous meter. The existing history is preserved."
       },
       "abort": {
         "use_paired_continuation": "Use Continue energy and power history to create a new continuation.",
-        "rebuild_group_changed": "The settings have changed. Open the dialog again."
+        "rebuild_group_changed": "The settings have changed. Open the dialog again.",
+        "history_rebuild_scheduled": "The energy history rebuild has been scheduled."
       }
     },
     "power_continuation": {
@@ -232,12 +258,21 @@
             "previous_energy_statistic": "Previous energy statistic",
             "previous_power_statistic": "Previous power statistic",
             "current_energy_meter": "Current device's energy sensor",
-            "current_power_meter": "Current device's power sensor"
+            "current_power_meter": "Current device's power sensor",
+            "rebuild_history": "Rebuild energy history"
           },
           "data_description": {
             "previous_device": "Choose the previous device for the members overview. If it has been removed, select its previous statistic.",
             "previous_energy_statistic": "For a measurement you already track, this only updates the overview.",
-            "previous_power_statistic": "For a measurement you already track, this only updates the overview."
+            "previous_power_statistic": "For a measurement you already track, this only updates the overview.",
+            "rebuild_history": "Recalculate consumption from the previous and current energy sensors. The next step explains the effect and asks for confirmation."
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Rebuild energy history for {group}",
+          "description": "The continued energy sensor’s existing history and short- and long-term statistics will be deleted permanently. Electric Groups rebuilds them from the recorded energy statistics of the previous and current meters. Check the sources in the members overview before confirming.",
+          "data": {
+            "confirm_rebuild": "Confirm deletion and rebuild"
           }
         }
       },
@@ -255,11 +290,15 @@
         "invalid_device": "Select a device with a compatible energy or power sensor.",
         "no_matching_meters": "Select two devices with at least one measurement in common or a previous statistic and a matching current sensor.",
         "multiple_meters": "This device has several matching sensors. Select the one you want to use.",
-        "missing_meter": "Select the matching statistic or sensor for this measurement."
+        "missing_meter": "Select the matching statistic or sensor for this measurement.",
+        "confirm_history_rebuild": "Confirm deletion and rebuilding of the energy history.",
+        "rebuild_requires_previous_meter": "Add the previous device or its energy statistic to the members overview.",
+        "rebuild_missing_statistics": "Recorder has no energy statistics for at least one previous meter. The existing history is preserved."
       },
       "abort": {
         "use_paired_continuation": "Use Continue energy and power history to create a new continuation.",
-        "rebuild_group_changed": "The settings have changed. Open the dialog again."
+        "rebuild_group_changed": "The settings have changed. Open the dialog again.",
+        "history_rebuild_scheduled": "The energy history rebuild has been scheduled."
       }
     },
     "difference": {

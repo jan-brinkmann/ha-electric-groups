@@ -141,12 +141,21 @@
             "previous_energy_statistic": "Bisherige Energiestatistik",
             "previous_power_statistic": "Bisherige Leistungsstatistik",
             "current_energy_meter": "Energiesensor des aktuellen Geräts",
-            "current_power_meter": "Leistungssensor des aktuellen Geräts"
+            "current_power_meter": "Leistungssensor des aktuellen Geräts",
+            "rebuild_history": "Energiehistorie neu aufbauen"
           },
           "data_description": {
             "previous_device": "Wähle das frühere Gerät für die Mitgliederübersicht. Ist es entfernt, wähle die bisherige Statistik.",
             "previous_energy_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
-            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht."
+            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
+            "rebuild_history": "Berechnet den Verbrauch anhand der früheren und aktuellen Energiesensoren neu. Der nächste Schritt zeigt die Folgen und fragt nach deiner Bestätigung."
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Energiehistorie von {group} neu aufbauen",
+          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken des fortgeführten Energiesensors werden dauerhaft gelöscht. Electric Groups berechnet sie aus den aufgezeichneten Energiestatistiken der früheren und des aktuellen Zählers neu. Prüfe die Quellen in der Mitgliederübersicht vor dem Bestätigen.",
+          "data": {
+            "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
@@ -164,10 +173,14 @@
         "invalid_device": "Wähle ein Gerät mit einem geeigneten Energie- oder Leistungssensor.",
         "no_matching_meters": "Wähle zwei Geräte mit mindestens einer gemeinsamen Messgröße oder eine bisherige Statistik und den passenden aktuellen Sensor.",
         "multiple_meters": "Das Gerät hat mehrere passende Sensoren. Wähle den gewünschten Sensor aus.",
-        "missing_meter": "Wähle die passende Statistik oder den passenden Sensor für diese Messgröße."
+        "missing_meter": "Wähle die passende Statistik oder den passenden Sensor für diese Messgröße.",
+        "confirm_history_rebuild": "Bestätige das Löschen und den Neuaufbau der Energiehistorie.",
+        "rebuild_requires_previous_meter": "Ergänze das frühere Gerät oder seine Energiestatistik für die Mitgliederübersicht.",
+        "rebuild_missing_statistics": "Für mindestens einen früheren Zähler fehlt die Energiestatistik im Recorder. Die bisherige Historie bleibt erhalten."
       },
       "abort": {
-        "rebuild_group_changed": "Die Einstellungen wurden zwischenzeitlich geändert. Öffne den Dialog erneut."
+        "rebuild_group_changed": "Die Einstellungen wurden zwischenzeitlich geändert. Öffne den Dialog erneut.",
+        "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant."
       }
     },
     "energy_continuation": {
@@ -186,12 +199,21 @@
             "previous_energy_statistic": "Bisherige Energiestatistik",
             "previous_power_statistic": "Bisherige Leistungsstatistik",
             "current_energy_meter": "Energiesensor des aktuellen Geräts",
-            "current_power_meter": "Leistungssensor des aktuellen Geräts"
+            "current_power_meter": "Leistungssensor des aktuellen Geräts",
+            "rebuild_history": "Energiehistorie neu aufbauen"
           },
           "data_description": {
             "previous_device": "Wähle das frühere Gerät für die Mitgliederübersicht. Ist es entfernt, wähle die bisherige Statistik.",
             "previous_energy_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
-            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht."
+            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
+            "rebuild_history": "Berechnet den Verbrauch anhand der früheren und aktuellen Energiesensoren neu. Der nächste Schritt zeigt die Folgen und fragt nach deiner Bestätigung."
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Energiehistorie von {group} neu aufbauen",
+          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken des fortgeführten Energiesensors werden dauerhaft gelöscht. Electric Groups berechnet sie aus den aufgezeichneten Energiestatistiken der früheren und des aktuellen Zählers neu. Prüfe die Quellen in der Mitgliederübersicht vor dem Bestätigen.",
+          "data": {
+            "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
@@ -209,11 +231,15 @@
         "invalid_device": "Wähle ein Gerät mit einem geeigneten Energie- oder Leistungssensor.",
         "no_matching_meters": "Wähle zwei Geräte mit mindestens einer gemeinsamen Messgröße oder eine bisherige Statistik und den passenden aktuellen Sensor.",
         "multiple_meters": "Das Gerät hat mehrere passende Sensoren. Wähle den gewünschten Sensor aus.",
-        "missing_meter": "Wähle die passende Statistik oder den passenden Sensor für diese Messgröße."
+        "missing_meter": "Wähle die passende Statistik oder den passenden Sensor für diese Messgröße.",
+        "confirm_history_rebuild": "Bestätige das Löschen und den Neuaufbau der Energiehistorie.",
+        "rebuild_requires_previous_meter": "Ergänze das frühere Gerät oder seine Energiestatistik für die Mitgliederübersicht.",
+        "rebuild_missing_statistics": "Für mindestens einen früheren Zähler fehlt die Energiestatistik im Recorder. Die bisherige Historie bleibt erhalten."
       },
       "abort": {
         "use_paired_continuation": "Wähle zum Anlegen Energie- und Leistungshistorie fortführen.",
-        "rebuild_group_changed": "Die Einstellungen wurden zwischenzeitlich geändert. Öffne den Dialog erneut."
+        "rebuild_group_changed": "Die Einstellungen wurden zwischenzeitlich geändert. Öffne den Dialog erneut.",
+        "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant."
       }
     },
     "power_continuation": {
@@ -232,12 +258,21 @@
             "previous_energy_statistic": "Bisherige Energiestatistik",
             "previous_power_statistic": "Bisherige Leistungsstatistik",
             "current_energy_meter": "Energiesensor des aktuellen Geräts",
-            "current_power_meter": "Leistungssensor des aktuellen Geräts"
+            "current_power_meter": "Leistungssensor des aktuellen Geräts",
+            "rebuild_history": "Energiehistorie neu aufbauen"
           },
           "data_description": {
             "previous_device": "Wähle das frühere Gerät für die Mitgliederübersicht. Ist es entfernt, wähle die bisherige Statistik.",
             "previous_energy_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
-            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht."
+            "previous_power_statistic": "Bei einer bereits fortgeführten Messgröße ergänzt diese Angabe nur die Übersicht.",
+            "rebuild_history": "Berechnet den Verbrauch anhand der früheren und aktuellen Energiesensoren neu. Der nächste Schritt zeigt die Folgen und fragt nach deiner Bestätigung."
+          }
+        },
+        "confirm_rebuild": {
+          "title": "Energiehistorie von {group} neu aufbauen",
+          "description": "Die bisherigen Verläufe und Kurz- und Langzeitstatistiken des fortgeführten Energiesensors werden dauerhaft gelöscht. Electric Groups berechnet sie aus den aufgezeichneten Energiestatistiken der früheren und des aktuellen Zählers neu. Prüfe die Quellen in der Mitgliederübersicht vor dem Bestätigen.",
+          "data": {
+            "confirm_rebuild": "Löschen und Neuaufbau bestätigen"
           }
         }
       },
@@ -255,11 +290,15 @@
         "invalid_device": "Wähle ein Gerät mit einem geeigneten Energie- oder Leistungssensor.",
         "no_matching_meters": "Wähle zwei Geräte mit mindestens einer gemeinsamen Messgröße oder eine bisherige Statistik und den passenden aktuellen Sensor.",
         "multiple_meters": "Das Gerät hat mehrere passende Sensoren. Wähle den gewünschten Sensor aus.",
-        "missing_meter": "Wähle die passende Statistik oder den passenden Sensor für diese Messgröße."
+        "missing_meter": "Wähle die passende Statistik oder den passenden Sensor für diese Messgröße.",
+        "confirm_history_rebuild": "Bestätige das Löschen und den Neuaufbau der Energiehistorie.",
+        "rebuild_requires_previous_meter": "Ergänze das frühere Gerät oder seine Energiestatistik für die Mitgliederübersicht.",
+        "rebuild_missing_statistics": "Für mindestens einen früheren Zähler fehlt die Energiestatistik im Recorder. Die bisherige Historie bleibt erhalten."
       },
       "abort": {
         "use_paired_continuation": "Wähle zum Anlegen Energie- und Leistungshistorie fortführen.",
-        "rebuild_group_changed": "Die Einstellungen wurden zwischenzeitlich geändert. Öffne den Dialog erneut."
+        "rebuild_group_changed": "Die Einstellungen wurden zwischenzeitlich geändert. Öffne den Dialog erneut.",
+        "history_rebuild_scheduled": "Der Neuaufbau der Energiehistorie wurde eingeplant."
       }
     },
     "difference": {
