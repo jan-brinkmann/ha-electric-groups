@@ -32,11 +32,24 @@ Electric Groups fasst in Home Assistant Energieverbrauch (kWh) und Leistungsaufn
 
 Eine **Summengruppe** zeigt, was die ausgewählten Verbraucher zusammen benötigen. Sie addiert den Energieverbrauch in kWh und die aktuelle Leistung in W jeweils separat. So kannst du zum Beispiel die Leuchten eines Raums gemeinsam auswerten. Haben zwei Leuchten im selben Zeitraum 0,1 kWh und 0,2 kWh verbraucht, sind es zusammen 0,3 kWh. Ziehen sie gleichzeitig 15 W und 25 W, zeigt der Leistungssensor 40 W.
 
-#### Energiehistorie beim Austausch eines Messgeräts
+#### Energiehistorie beim erneuten Anlernen oder Austausch eines Messgeräts
 
-Wenn du das Messgerät eines Verbrauchers austauschst, kann eine Summengruppe den Verbrauch vor und nach dem Wechsel in einer gemeinsamen Energiehistorie zusammenführen. Dazu wählst du beim Anlegen die Energieentitäten des alten und des neuen Messgeräts aus und aktivierst **Energiehistorie übernehmen**. Die alte Entität muss zu diesem Zeitpunkt noch auswählbar sein. Die Gruppe übernimmt die vorhandenen Langzeitstatistiken beider Messgeräte.
+Wenn du ein Messgerät erneut anlernst oder ersetzt, kann eine Summengruppe den Verbrauch vor und nach dem Wechsel in einer gemeinsamen Energiehistorie zusammenführen. Sind beide Energieentitäten noch auswählbar, wähle sie beim Anlegen der Gruppe aus und aktiviere **Energiehistorie übernehmen**. Die Gruppe übernimmt die vorhandenen Langzeitstatistiken beider Entitäten.
 
 Wenn das alte Messgerät nach dem Wechsel nicht mehr verfügbar ist, rechnet die Gruppe bei ausgeschaltetem Schalter **Alle Entitäten erforderlich** mit den Messwerten des neuen Geräts weiter.
+
+#### Beispiel mit Manual Energy Metering
+
+Nach dem erneuten Anlernen oder dem Austausch eines Messgeräts liefert eine neue Entität die Messwerte. Die alte Entität fehlt in Home Assistant, ihre Langzeitstatistik ist aber noch vorhanden. Mit [Manual Energy Metering](https://github.com/jan-brinkmann/ha-manual-energy-metering#managing-meter-readings) kannst du daraus einen manuellen Zähler für den bisherigen Verbrauch anlegen.
+
+1. Öffne **Einstellungen → Geräte & Dienste → Integration hinzufügen → Manuelle Energiemessung**. Wähle **Energy-Dashboard-Zähler exportieren**, suche die alte Statistik-ID und exportiere die Stundenwerte als CSV in **kWh**.
+2. Öffne denselben Dialog erneut und wähle **Exportierte CSV-Datei importieren**. Importiere die Datei in derselben Home-Assistant-Instanz als neuen manuellen Zähler.
+3. Erstelle in Electric Groups eine Summengruppe. Wähle unter **Energiesensoren** den Sensor des manuellen Zählers und den aktuellen Energiesensor des Messgeräts. Falls das Messgerät auch Leistung misst, wähle unter **Leistungssensoren** den aktuellen Leistungssensor aus.
+4. Aktiviere **Energiehistorie übernehmen** und speichere die Gruppe. Die Gruppe führt den bisherigen Verbrauch mit den Messwerten der neuen Entität fort. Im **Energie-Dashboard** verwendest du den Energiesensor der Gruppe für den gesamten Zeitraum.
+
+Prüfe vor dem Import, ob sich die Messzeiträume überschneiden. Der CSV-Export enthält Stundenwerte und setzt negative Stundenverbräuche auf null. Bei einem Wechsel mitten in einer Stunde lässt sich der genaue Wechselzeitpunkt aus der CSV allein nicht rekonstruieren.
+
+Enthält deine Summengruppe den bisherigen Verbrauch bereits, kannst du beim nächsten Wechsel die aktuelle Entität ersetzen und **Energiehistorie neu aufbauen** ausgeschaltet lassen. Für einen späteren Neuaufbau brauchst du die Energiequellen aller Zeiträume, die du rekonstruieren möchtest.
 
 ### Differenzgruppe
 

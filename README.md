@@ -32,11 +32,24 @@ Electric Groups combines energy consumption (kWh) and power draw (W) from differ
 
 A **sum group** shows how much the selected devices use together. It adds up energy consumption in kWh and current power in W separately. For example, you can track the lights in a room as a group. If two lights use 0.1 kWh and 0.2 kWh over the same period, their combined consumption is 0.3 kWh. If they draw 15 W and 25 W at the same time, the power sensor shows 40 W.
 
-#### Keeping energy history when replacing a meter
+#### Keeping energy history when pairing a meter again or replacing it
 
-When you replace the meter for a device, a sum group can combine consumption from before and after the change into a single energy history. When creating the group, select the energy entities of both meters and enable **Import energy history**. The old entity still needs to be selectable at that point. The group imports the existing long-term statistics from both meters.
+When you pair a meter again or replace it, a sum group can combine consumption from before and after the change into a single energy history. If both energy entities are still available for selection, select them when creating the group and enable **Import energy history**. The group imports the existing long-term statistics for both entities.
 
 If the old meter becomes unavailable after the replacement, the group continues with readings from the new meter when **Require all entities** is off.
+
+#### Example with Manual Energy Metering
+
+After you pair a meter again or replace it, a new entity reports the readings. The old entity is gone from Home Assistant, but its long-term statistics are still available. You can use [Manual Energy Metering](https://github.com/jan-brinkmann/ha-manual-energy-metering#managing-meter-readings) to create a manual meter for the previous consumption.
+
+1. Go to **Settings → Devices & services → Add integration → Manual Energy Metering**. Select **Export an Energy Dashboard meter**, find the old statistic ID and export the hourly readings as a CSV file in **kWh**.
+2. Open the same dialog again and select **Import an exported CSV file**. Import the file as a new manual meter in the same Home Assistant instance.
+3. In Electric Groups, create a sum group. Under **Energy sensors**, select the manual meter's sensor and the current energy sensor. If the meter also measures power, select its current power sensor under **Power sensors**.
+4. Enable **Import energy history** and save the group. The group adds consumption reported by the new entity to the previous total. Use the group's energy sensor in the **Energy Dashboard** for the entire period.
+
+Check for overlapping measurement periods before importing. The CSV export contains hourly readings and sets negative hourly consumption to zero. If the change took place partway through an hour, the CSV alone cannot establish the exact time of the change.
+
+If your sum group already includes the previous consumption, you can replace the current entity at the next change and leave **Rebuild energy history** off. To rebuild the history later, include the energy sources for every period you want to reconstruct.
 
 ### Difference group
 
