@@ -137,7 +137,9 @@ Unter **Zeitraum für den Energieverbrauch** kannst du den Verbrauch der Gruppe 
 
 Jede Zeitraumvorauswahl füllt **Startdatum** und **Enddatum** passend aus. Ändere eines der Felder oder wähle **Benutzerdefiniert**, um Kalendertage in der Zeitzone von Home Assistant festzulegen. Das Enddatum zählt mit. Reicht der Zeitraum bis heute, fließen die bisher aufgezeichneten Werte des laufenden Tages ein.
 
-Der Browser merkt sich die Auswahl. Wenn du erneut **Benutzerdefiniert** auswählst, stellt er deinen zuletzt eingegebenen Zeitraum wieder her. Die Vorgabe **Aktuelle Zählerstände** zeigt den aktuellen Energiewert der Gruppe und für unbegrenzte Geräte den gemeldeten Zählerstand. Dieser kann auch Verbrauch vor Beginn der Aufzeichnung enthalten.
+Dein Browser speichert Zeitraum, Datumsangaben, Filter, Sortierung und Schalter für jeden Benutzer und jede Gruppe getrennt. Bisher gemeinsam gespeicherte Werte gelten in jeder Gruppe als Vorgabe, bis du die jeweilige Einstellung dort änderst.
+
+Wenn du erneut **Benutzerdefiniert** auswählst, stellt der Browser den zuletzt für diese Gruppe eingegebenen Zeitraum wieder her. Die Vorgabe **Aktuelle Zählerstände** zeigt den aktuellen Energiewert der Gruppe und für unbegrenzte Geräte den gemeldeten Zählerstand. Dieser kann auch Verbrauch vor Beginn der Aufzeichnung enthalten.
 
 Bei Geräten mit Zeitfenster zeigt die Übersicht auch in der Standardansicht den aufgezeichneten Verbrauch während der Mitgliedschaft. Bei einer Zeitraumwahl zählt nur die Überschneidung mit dem Zeitfenster. Liegen beide Zeiträume vollständig auseinander, zeigt die Übersicht 0 kWh. Die aktuelle Leistung erscheint nur während der Mitgliedschaft.
 
