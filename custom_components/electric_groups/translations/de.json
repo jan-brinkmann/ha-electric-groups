@@ -12,7 +12,7 @@
     "step": {
       "init": {
         "title": "Mitgliederübersicht",
-        "description": "Diese Präfixliste gilt für alle Gruppen. Aktiviere in der Mitgliederübersicht den Schalter **Namenspräfixe ignorieren**, um nach dem restlichen Namen zu sortieren.",
+        "description": "Diese Präfixliste gilt für alle Gruppen. Mit **Namenspräfixe ausblenden** werden die Präfixe von Geräten und Sensoren nur in der Mitgliederübersicht ausgeblendet. Die Sortierung nach Namen verwendet den verbleibenden Namen.",
         "data": {
           "name_prefixes": "Namenspräfixe"
         },

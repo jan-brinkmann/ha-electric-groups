@@ -12,7 +12,7 @@
     "step": {
       "init": {
         "title": "Members overview",
-        "description": "This prefix list applies to all groups. Turn on **Ignore name prefixes** in the members overview to sort by the rest of each name.",
+        "description": "This prefix list applies to all groups. **Hide name prefixes** removes these prefixes from device and sensor labels only in the members overview. Name sorting uses the remaining text.",
         "data": {
           "name_prefixes": "Name prefixes"
         },
