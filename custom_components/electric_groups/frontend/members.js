@@ -82,7 +82,7 @@ const messages = {
       energy: "Energy (highest first)",
     },
     sortAgain: "Sort again",
-    ignoreNamePrefixes: "Ignore name prefixes",
+    hideNamePrefixes: "Hide name prefixes",
     energyNote: "Group energy is calculated from changes in the meter readings.",
     deviationNote: "Deviation compares group energy with unrounded, confirmed meter readings. For a member with a start date, only the change since that start counts. The comparison uses the final reading at the end of membership.",
     measurements: {
@@ -162,7 +162,7 @@ const messages = {
       energy: "Energieverbrauch (höchster zuerst)",
     },
     sortAgain: "Erneut sortieren",
-    ignoreNamePrefixes: "Namenspräfixe ignorieren",
+    hideNamePrefixes: "Namenspräfixe ausblenden",
     energyNote: "Die Gruppenenergie ergibt sich aus den Änderungen der Zählerstände.",
     deviationNote: "Die Abweichung vergleicht die Gruppenenergie mit den ungerundeten, bestätigten Zählerständen. Bei einem Startdatum zählt nur die Änderung seit diesem Zeitpunkt. Nach dem Ende der Mitgliedschaft zählt der letzte Stand im Zeitfenster.",
     measurements: {
@@ -260,24 +260,6 @@ function normalizedNameParts(name) {
   return name.normalize().toLowerCase().toUpperCase().match(namePartPattern) ?? [];
 }
 
-/** Return the original name after any leading prefixes, preserving its punctuation. */
-function nameSortKey(name, prefixes) {
-  if (!prefixes.length) return name;
-  const parts = normalizedNameParts(name);
-  let start = 0;
-  while (true) {
-    const prefix = prefixes.find((candidate) => (
-      start + candidate.length < parts.length &&
-      candidate.every((part, index) => part === parts[start + index])
-    ));
-    if (!prefix) break;
-    start += prefix.length;
-  }
-  if (!start) return name;
-  const originalParts = Array.from(name.matchAll(namePartPattern));
-  return name.slice(originalParts[start].index);
-}
-
 /** Display the group's devices, live readings, and recorded energy with sorting and filters. */
 class ElectricGroupsMembersPanel extends HTMLElement {
   #main;
@@ -308,7 +290,8 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #onlyActive;
   #onlyPositiveEnergy;
   #sortBy;
-  #ignoreNamePrefixes;
+  #hideNamePrefixes;
+  #hiddenPrefixes = [];
 
   /** Create the panel content and its theme-aware styles. */
   constructor() {
@@ -564,7 +547,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#energyPeriod = undefined;
     this.#customDates = undefined;
     this.#sortBy = undefined;
-    this.#ignoreNamePrefixes = undefined;
+    this.#hideNamePrefixes = undefined;
     this.#resetRequest();
     this.#load();
   }
@@ -673,6 +656,12 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     } = request.displayedGroup;
     if (!this.#tables) this.#appendOverviewHeader(groupType, text);
     this.#title.data = group.name;
+    // Apply current prefix settings even if the displayed readings are paused.
+    const prefixes = request.group?.name_prefixes ?? namePrefixes ?? [];
+    this.#hiddenPrefixes = this.#hideNamePrefixes
+      ? prefixes.map(normalizedNameParts).filter(({ length }) => length > 0)
+        .sort((a, b) => b.length - a.length)
+      : [];
     this.#syncPeriodEnergy(request);
     this.#tables.replaceChildren();
     this.#readings = [];
@@ -723,10 +712,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     for (const sensor of standalone) {
       sections.push({ id: sensor.entity_id, sensors: [sensor] });
     }
-    // Apply current prefix settings even if the displayed readings are paused.
-    const ordered = this.#orderedSections(
-      sections, request, request.group?.name_prefixes ?? namePrefixes,
-    );
+    const ordered = this.#orderedSections(sections, request);
     const membersTable = this.#appendSources(
       text.members,
       ordered.filter(({ device }) => device),
@@ -1094,11 +1080,15 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     sortAgain.textContent = text.sortAgain;
     sortAgain.addEventListener("click", () => this.#resortMembers());
     controls.append(label, sortAgain);
-    this.#ignoreNamePrefixes = this.#appendSwitch(
-      controls, text.ignoreNamePrefixes, "ignore_name_prefixes", this.#ignoreNamePrefixes,
+    this.#hideNamePrefixes = this.#appendSwitch(
+      controls, text.hideNamePrefixes, "ignore_name_prefixes", this.#hideNamePrefixes,
       (checked) => {
-        this.#ignoreNamePrefixes = checked;
-        if (this.#sortBy === "name") this.#resortMembers();
+        this.#hideNamePrefixes = checked;
+        if (this.#sortBy === "name") {
+          this.#resortMembers();
+        } else {
+          this.#showMembers(this.#request);
+        }
       },
       false,
     );
@@ -1117,7 +1107,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   }
 
   /** Reuse the current order on live updates and append any newly seen members. */
-  #orderedSections(sections, request, namePrefixes = []) {
+  #orderedSections(sections, request) {
     let ordered = [];
     if (request.memberOrder) {
       const byId = new Map(sections.map((section) => [section.id, section]));
@@ -1129,19 +1119,33 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       }
       ordered = ordered.concat(Array.from(byId.values()));
     } else {
-      ordered = this.#sortSections(sections, namePrefixes);
+      ordered = this.#sortSections(sections);
     }
     request.memberOrder = ordered.map(({ id }) => id);
     return ordered;
   }
 
+  /** Return the name for this panel's labels and name sort, keeping at least one name part. */
+  #memberDisplayName(name) {
+    if (!this.#hiddenPrefixes.length) return name;
+    const parts = normalizedNameParts(name);
+    let start = 0;
+    while (true) {
+      const prefix = this.#hiddenPrefixes.find((candidate) => (
+        start + candidate.length < parts.length &&
+        candidate.every((part, index) => part === parts[start + index])
+      ));
+      if (!prefix) break;
+      start += prefix.length;
+    }
+    if (!start) return name;
+    const originalParts = Array.from(name.matchAll(namePartPattern));
+    return name.slice(originalParts[start].index);
+  }
+
   /** Rank by name or by descending converted reading, with missing readings last. */
-  #sortSections(sections, namePrefixes) {
+  #sortSections(sections) {
     const byName = this.#sortBy === "name";
-    const prefixes = byName && this.#ignoreNamePrefixes
-      ? namePrefixes.map(normalizedNameParts).filter(({ length }) => length > 0)
-        .sort((a, b) => b.length - a.length)
-      : [];
     const collator = new Intl.Collator(this.#hass.locale.language, {
       numeric: true, sensitivity: "base",
     });
@@ -1150,7 +1154,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
       return {
         section,
         name,
-        key: nameSortKey(name, prefixes),
+        key: byName ? this.#memberDisplayName(name) : name,
         value: byName ? undefined : this.#sumReadings(section.sensors, this.#sortBy),
       };
     });
@@ -1340,7 +1344,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
   #deviceLink(device) {
     const link = document.createElement("a");
     link.href = `/config/devices/device/${encodeURIComponent(device.id)}`;
-    link.textContent = device.name;
+    link.textContent = this.#memberDisplayName(device.name);
     return link;
   }
 
@@ -1388,7 +1392,9 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const { entity_id: entityId, registered, measurement, role, issue, membership } = sensor;
     const state = this.#displayedStates[entityId];
     const measurementName = text.measurements[measurement];
-    const label = showEntityNames ? this.#sensorName(sensor) : measurementName;
+    const label = showEntityNames
+      ? this.#memberDisplayName(this.#sensorName(sensor))
+      : measurementName;
     const header = this.#appendEntityHeader(
       row, entityId, measurement, label, Boolean(state || registered),
     );
