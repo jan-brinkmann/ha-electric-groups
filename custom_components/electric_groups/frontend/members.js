@@ -528,10 +528,14 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#resetRequest();
   }
 
-  /** Apply new entity states while live updates are enabled and reformat on locale changes. */
+  /** Reload on user changes, apply live states, and reformat on locale changes. */
   set hass(hass) {
     const previous = this.#hass;
     this.#hass = hass;
+    if (previous && previous.user?.id !== hass.user?.id) {
+      this.#reloadOverview();
+      return;
+    }
     const localeChanged = previous?.locale !== hass.locale;
     if (localeChanged || (this.#autoRefresh && previous?.states !== hass.states)) {
       this.#updateReadings(
@@ -547,9 +551,22 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     const groupId = /^\/([^/]+)\/?$/.exec(route.path)?.[1] ?? null;
     if (groupId !== this.#groupId) {
       this.#groupId = groupId;
-      this.#resetRequest();
-      this.#load();
+      this.#reloadOverview();
     }
+  }
+
+  /** Clear cached selections and load the overview for the new group or user. */
+  #reloadOverview() {
+    this.#autoRefresh = undefined;
+    this.#limitEnergyDecimals = undefined;
+    this.#onlyActive = undefined;
+    this.#onlyPositiveEnergy = undefined;
+    this.#energyPeriod = undefined;
+    this.#customDates = undefined;
+    this.#sortBy = undefined;
+    this.#ignoreNamePrefixes = undefined;
+    this.#resetRequest();
+    this.#load();
   }
 
   /** Invalidate pending responses and cancel the subscription and refresh timer. */
@@ -1170,7 +1187,7 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     this.#refreshPeriodEnergy(request);
   }
 
-  /** Append a switch, return its initial state, and persist changes for this browser user. */
+  /** Append a switch, return its initial state, and persist changes for this user and group. */
   #appendSwitch(container, label, setting, checked, onChange, defaultChecked = true) {
     checked ??= (this.#readPreference(setting) ?? String(defaultChecked)) === "true";
     const toggle = document.createElement("button");
@@ -1192,15 +1209,17 @@ class ElectricGroupsMembersPanel extends HTMLElement {
     return checked;
   }
 
-  /** Scope a browser preference to the signed-in Home Assistant user. */
-  #preferenceKey(setting) {
-    return `electric_groups.members.${setting}.${this.#hass.user?.id ?? "default"}`;
+  /** Build a user and group key, or the previous user-only key when groupId is null. */
+  #preferenceKey(setting, groupId = this.#groupId) {
+    const key = `electric_groups.members.${setting}.${this.#hass.user?.id ?? "default"}`;
+    return groupId === null ? key : `${key}.${groupId}`;
   }
 
-  /** Read a stored browser preference, returning null when it is unavailable. */
+  /** Use the previous user-wide value until this group has its own setting. */
   #readPreference(setting) {
     try {
-      return localStorage.getItem(this.#preferenceKey(setting));
+      return localStorage.getItem(this.#preferenceKey(setting))
+        ?? localStorage.getItem(this.#preferenceKey(setting, null));
     } catch {
       return null;
     }

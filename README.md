@@ -137,7 +137,9 @@ Use **Energy period** to view the group's and its meters' energy for today, yest
 
 Each preset fills **Start date** and **End date** with the corresponding dates. Edit either field or select **Custom range** to choose whole calendar days in Home Assistant's time zone, including the end date. Periods that reach today include the data available so far.
 
-The browser remembers the selection and restores your last custom dates when you select **Custom range** again. The default **Current meter readings** displays the group's current energy value and the reported meter readings of unrestricted devices. These readings can include consumption from before Home Assistant began recording.
+Your browser saves the period, dates, filters, sort order, and switches separately for each user and group. Previously shared settings serve as defaults for each group until you change them there.
+
+When you select **Custom range** again, the browser restores the last dates you entered for that group. The default **Current meter readings** displays the group's current energy value and the reported meter readings of unrestricted devices. These readings can include consumption from before Home Assistant began recording.
 
 For devices with a window, the default view shows the recorded energy used during membership. Selecting a period limits consumption to the overlap with the window. A period entirely outside the window shows 0 kWh. Current power appears only during membership.
 
